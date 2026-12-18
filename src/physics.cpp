@@ -35,6 +35,8 @@ constexpr std::array<Vec, 5> normals{{
 using Gaps = std::array<double, normals.size()>;
 using TrayGaps = std::array<Gaps, maxDice>;
 constexpr double skin = 2e-6; // contact tolerance in metres
+constexpr double touch = 1e-10; // geometric contact, within the wider solver tolerance
+constexpr double speedTolerance = 1e-7; // m/s
 
 // Immutable properties shared by every die and substep of this tick.
 struct Step {
@@ -42,6 +44,7 @@ struct Step {
     const Tray& tray;
     double dt;
     double inertia = cube.inertia();
+    double manifoldDepth = std::max(skin, tray.gravity * dt * dt);
 };
 
 Vec extent(const Quat& q, const Cube& cube) {
@@ -233,7 +236,7 @@ public:
              0, 0, Vec(0)};
         const double vn = glm::dot(relative(c), normal);
         c.approach = -vn;
-        closing |= vn < -1e-7;
+        closing |= vn < -speedTolerance;
         c.target = vn < -tray.bounceThreshold ? -tray.restitution * vn : 0;
     }
 
@@ -293,7 +296,7 @@ void resolve(std::span<State> bodies, const Step& step, TrayGaps& planes,
         return;
     const int count = project(bodies, step, planes, pairs.data(), nearbyCount);
     Solver solver(bodies, step);
-    const double depth = std::max(skin, step.tray.gravity * step.dt * step.dt);
+    const double depth = step.manifoldDepth;
     for (int i = 0; i < int(bodies.size()); ++i) {
         const auto& pose = bodies[i].pose;
         const auto& gap = planes[i];
@@ -354,7 +357,7 @@ double sweep(double duration, double acceleration, Separation axis,
             return duration;
         time += left * fraction;
         axis = separationAt(time);
-        if (axis.gap <= 1e-10) // well within the solver's contact tolerance
+        if (axis.gap <= touch)
             break;
     }
     return time;
@@ -364,6 +367,7 @@ struct Flight {
     Pose start, end;
     Motion motion;
     double acceleration; // maximum rotational acceleration of any vertex
+    bool onFloor;
 };
 
 // Relative center motion is linear because all bodies share gravity.
@@ -401,6 +405,7 @@ double interval(std::span<const State> bodies, const Step& step, double dt,
         a.end = predict(a, dt);
         a.acceleration = radius * glm::dot(a.motion.w, a.motion.w);
         const auto& start = planes[i];
+        a.onFloor = std::abs(start[0]) <= touch;
         const auto end = gaps(a.end, cube, tray);
         for (std::size_t k = 0; k < normals.size(); ++k) {
             if (start[k] <= skin) {
@@ -442,6 +447,103 @@ double interval(std::span<const State> bodies, const Step& step, double dt,
     return earliest;
 }
 
+// Mean displacement of a core vertex over the step. Integrate Rodrigues'
+// formula from 0 to 1, using series to avoid cancellation at small angles.
+Vec meanDisplacement(Vec vertex, Vec turn) {
+    const double t = glm::dot(turn, turn);
+    const double a = 0.5 - t * (1.0/24 - t * (1.0/720 - t/40320));
+    const double b = 1.0/6 - t * (1.0/120 - t * (1.0/5040 - t/362880));
+    const Vec u = glm::cross(turn, vertex);
+    return a * u + b * glm::cross(turn, u);
+}
+
+// Velocity increment J/m that cancels a point velocity u. For isotropic
+// inertia, invert (1 + m/I |r|^2) Id - (m/I) r r^T analytically.
+Vec stick(Vec u, Vec arm, double ratio) {
+    return -(u + ratio * glm::dot(u, arm) * arm) / (1 + ratio * glm::dot(arm, arm));
+}
+
+bool admissible(Vec push, double friction) {
+    const double limit = friction * push.y;
+    return push.y > 0 && push.x * push.x + push.z * push.z <= limit * limit;
+}
+
+// Ballistic drift followed by lifting a rolling body out of the floor can
+// inject potential energy every tick. Split the support into two impulses:
+// enforce no slip over the drift, then enforce it at the new contact point.
+bool rollCorner(State& body, const Step& step, double dt, std::span<const Flight> flights,
+                std::size_t i) {
+    const auto& f = flights[i];
+    const auto& cube = step.cube;
+    const double h = cube.coreHalf();
+    const Vec up = normals[0];
+    const Vec local = glm::conjugate(f.start.orientation) * up;
+    const double clearance = 2 * h * std::min({std::abs(local.x), std::abs(local.y), std::abs(local.z)});
+    if (clearance <= step.manifoldDepth)
+        return false;
+    const Vec corner = -h * glm::sign(local);
+    const Vec vertex = f.start.orientation * corner;
+    const Vec offset = cube.radius * up;
+    const Vec arm = vertex - offset;
+    const Vec slip = f.motion.velocity(arm);
+    if (glm::dot(slip, slip) > speedTolerance * speedTolerance)
+        return false;
+
+    // Keep the swept collision checks valid. Bound the center travel of
+    // rolling bodies by radius * angle, and of free bodies by ballistic travel.
+    constexpr double maxTurn = 0.25;
+    const double radius = std::sqrt(3.0) * h + cube.radius;
+    const double reach = radius * (1 + maxTurn) + skin;
+    const Vec p = f.start.center;
+    if (std::abs(p.x) + reach >= step.tray.width / 2 ||
+        std::abs(p.z) + reach >= step.tray.depth / 2)
+        return false;
+    for (const auto& other : flights) {
+        if (&other == &f)
+            continue;
+        const double travel = dt * (glm::length(other.motion.v) + 0.5 * step.tray.gravity * dt);
+        const double limit = reach + radius + std::max(travel, radius * maxTurn);
+        const Vec d = p - other.start.center;
+        if (glm::dot(d, d) <= limit * limit)
+            return false;
+    }
+
+    // The first impulse acts at the starting arm. Iterate because changing
+    // the angular velocity also changes the arc traced by the core vertex.
+    const double ratio = cube.mass / step.inertia;
+    const Vec halfFall = -0.5 * step.tray.gravity * dt * up;
+    Vec midW = f.motion.w;
+    for (int pass = 0; pass < 12; ++pass) {
+        const Vec turn = dt * midW;
+        if (glm::dot(turn, turn) > maxTurn * maxTurn)
+            return false;
+        const Vec change = meanDisplacement(vertex, turn);
+        const Vec first = stick(slip + halfFall + glm::cross(midW, change), arm, ratio);
+        const Vec next = f.motion.w + ratio * glm::cross(arm, first);
+        const Vec error = radius * (next - midW); // bound on point speed change
+        midW = next;
+        if (glm::length(error) > 1e-13)
+            continue;
+
+        // A direction cosine can change by at most the angle swept.
+        const double angle = dt * glm::length(midW);
+        if (angle > maxTurn || clearance <= step.manifoldDepth + 2 * h * angle ||
+            !admissible(first, step.tray.friction))
+            return false;
+        const Vec midV = f.motion.v + halfFall + first;
+        const Pose end = drift(f.start, midV, midW, 0, dt);
+        const Vec endArm = end.orientation * corner - offset;
+        const Vec second = stick(midV + halfFall + glm::cross(midW, endArm), endArm, ratio);
+        if (!admissible(second, step.tray.friction))
+            return false;
+        body.pose = end;
+        body.momentum = cube.mass * (midV + halfFall + second);
+        body.angularMomentum = step.inertia * (midW + ratio * glm::cross(endArm, second));
+        return true;
+    }
+    return false;
+}
+
 } // namespace
 
 StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, double dt) {
@@ -461,8 +563,15 @@ StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, 
         report.sweepLimitReached = part >= 64;
         const double span = report.sweepLimitReached ? remaining
             : interval(bodies, step, remaining, flights, planes);
+        std::bitset<maxDice> rolling;
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             auto& s = bodies[i];
+            if (!report.sweepLimitReached && flights[i].onFloor &&
+                rollCorner(s, step, span, std::span(flights).first(bodies.size()), i)) {
+                planes[i] = gaps(s.pose, cube, tray);
+                rolling.set(i);
+                continue;
+            }
             // interval also predicted the tray gaps at the full endpoint.
             if (!report.sweepLimitReached && span == remaining)
                 s.pose = flights[i].end;
@@ -474,6 +583,7 @@ StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, 
             s.momentum.y -= cube.mass * tray.gravity * span;
         }
         resolve(bodies, step, planes, false, report);
+        report.supported |= rolling;
         remaining -= span;
     }
     return report;

@@ -121,6 +121,59 @@ void energy() {
     check(mechanicalEnergy(resting, config) == 0, "rest energy reference");
 }
 
+void rollingCorner() {
+    // Die 3 at 10 s in the original 8-die 20 kHz replay of seed 2885315842
+    // at 2.7x. Isolate it so every rate starts from the same rolling contact.
+    const State start{
+        {{0.12823463927507811, 0.011581740945449935, 0.059256141857469045},
+         {0.2922508733295211, 0.23081637775913827, -0.03383190635129274, 0.92745276370762975}},
+        {-0.00017290636301396499, -9.6147974571782575e-06, 0.00015908425113289707},
+        {1.0156679317242494e-05, -2.9792101341521877e-05, 9.2385603894984028e-06}};
+    Experiment config;
+    config.count = 1;
+    const auto& cube = config.cube;
+    const double h = cube.coreHalf();
+    auto arm = [&](const State& s) {
+        return s.pose.orientation * Vec(-h, h, h) - Vec(0, cube.radius, 0);
+    };
+    const double initial = mechanicalEnergy(start, config);
+    double previous = 1e-9;
+    for (int hz : {5000, 10000, 20000}) {
+        State s = start;
+        double peak = 0;
+        for (int i = 0; i < 5 * hz; ++i) {
+            const auto report = advance(std::span(&s, 1), cube, config.tray, 1.0 / hz);
+            const Vec contact = arm(s);
+            const Vec slip = s.momentum / cube.mass +
+                             glm::cross(s.angularMomentum / cube.inertia(), contact);
+            check(report.supported[0] && std::abs(s.pose.center.y + contact.y) < 1e-10 &&
+                  glm::length(slip) < 1e-8, "lost rolling contact");
+            peak = std::max(peak, std::abs(mechanicalEnergy(s, config) - initial));
+        }
+        std::cout << hz << " Hz peak rolling energy error (J): " << peak << '\n';
+        check(peak < 0.4 * previous, "rolling energy drift or loss of convergence");
+        check(std::abs(glm::dot(start.pose.orientation, s.pose.orientation)) < 0.99,
+              "rolling die stopped rotating");
+        previous = peak;
+    }
+
+    // The rolling constraint must yield to sliding and separation.
+    State sliding = start;
+    Tray smooth;
+    smooth.friction = 0;
+    advance(sliding, cube, smooth, 1.0 / 20000);
+    check(std::abs(sliding.momentum.x - start.momentum.x) < 1e-16 &&
+          std::abs(sliding.momentum.z - start.momentum.z) < 1e-16,
+          "frictionless corner changed horizontal momentum");
+    State lifting = start;
+    const Vec w(150, 0, 0);
+    lifting.angularMomentum = cube.inertia() * w;
+    lifting.momentum = -cube.mass * glm::cross(w, arm(start));
+    const auto report = advance(std::span(&lifting, 1), cube, config.tray, 1.0 / 2000);
+    check(!report.supported[0] && lifting.pose.center.y + arm(lifting).y > 0 &&
+          lifting.angularMomentum == cube.inertia() * w, "corner pulled back onto floor");
+}
+
 void savedFailures() {
     const std::string header = "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,"
         "peak_normal_impulse_Ns,total,die_1,die_2,radius_mm,launch_speed\r\n";
@@ -208,6 +261,7 @@ void statistics() {
 int main() {
     try {
         energy();
+        rollingCorner();
         savedFailures();
         statistics();
         launchSpeed();

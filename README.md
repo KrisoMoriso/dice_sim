@@ -203,9 +203,19 @@ pB -= J                  LB -= rB cross J
 
 Here J is the incremental impulse. Its normal part is `(lambda_new - lambda_old) n`. Recompute relative slip after applying it. Subtract slip divided by the sum of `1/m + |r|^2 / I_scalar` over dynamic bodies from the accumulated friction impulse. Project onto the disk `|J_t| <= mu lambda_new` and apply only its change. Small impacts use zero restitution to model dissipative contact near rest.
 
+### Rolling on one corner
+
+A die can spin on one corner with essentially zero slip. Advancing it in free fall and lifting it back to the floor each tick can add more potential energy than the contact solver removes. For an isolated corner already touching the floor with point speed below 1e-7 m/s, the engine instead splits the support impulse between the start and end of the interval.
+
+1. Apply half the gravity impulse and solve for a first contact impulse at the starting arm. During the drift require `v_mid + w_mid cross r_mean = 0`. The mean arm is the rotating core vertex averaged over its arc, minus the rounding radius along the floor normal. This integrates the rolling constraint over the interval. Iterate because the impulse changes the arc.
+2. Advance the pose with those midpoint velocities. Apply the remaining gravity and solve for zero point velocity at the new arm.
+3. Accept the step only when both normal impulses are compressive and both tangential impulses lie inside their Coulomb disks. The ordinary solver handles sliding, separation, possible changes of corner, nearby walls or dice, rotations above 0.25 rad per interval and failed convergence. Conservative travel bounds keep the alternative trajectory clear of other objects.
+
+No spin damping is applied. Ideal point contact cannot exert a twisting moment about its normal, so a fast top can still time out. The model omits the finite contact patch and air resistance that would slow a real die. Seeded outcomes can change across solver revisions.
+
 ### Continuous collision detection
 
-The relative center path of two dice is a straight line because gravity cancels. Reject a pair if the closest point on that segment stays outside the sum of their bounding radii plus tolerance. For remaining pairs, choose a separating axis at the current time. Project the final poses onto that same oriented axis, preserving the sign even when the dice exchange sides. For tray contacts the plane normal is fixed.
+In free flight the relative center path of two dice is a straight line because gravity cancels. Reject a pair if the closest point on that segment stays outside the sum of their bounding radii plus tolerance. For remaining pairs, choose a separating axis at the current time. Project the final poses onto that same oriented axis, preserving the sign even when the dice exchange sides. For tray contacts the plane normal is fixed.
 
 Let `g0` and `g1` be the two projected gaps over duration `T`. At fraction `u` of the interval, a lower bound on the gap is
 
@@ -241,7 +251,13 @@ The stack regression checks a pair of slightly tilted, overlapping faces at 2000
 
 The rounded suite checks volume and inertia, face, edge and corner contacts, high-speed grazing hits and misses, elastic energy, torque, stack stability and convergence. For a 20 ms tip at the default radius, the angular errors against an 80000 Hz reference were 0.004325, 0.001060, 0.000190 and 0.000082 radians at 500, 2000, 10000 and 20000 Hz respectively.
 
-All 700 group launches in the Release stress run registered die-to-die impulses, stayed inside the tray, kept pair overlap below 1 micrometre at step boundaries and stayed within the sweep budget. Of 100 eight-die throws at 2000 Hz and normal launch speed, 89 rounded groups and 90 sharp groups settled flat within two simulated seconds. At 500 Hz and 10x launch speed, 88 rounded groups and 95 sharp groups settled within that time. A tilted die or a longer roll leaves the group unresolved at the cutoff.
+All 700 group launches in the Release stress run registered die-to-die impulses, stayed inside the tray, kept pair overlap below 1 micrometre at step boundaries and stayed within the sweep budget. Of 100 eight-die throws at 2000 Hz and normal launch speed, 89 rounded groups and 90 sharp groups settled flat within two simulated seconds. At 500 Hz and 10x launch speed, 91 rounded groups and 95 sharp groups settled within that time. A tilted die or a longer roll leaves the group unresolved at the cutoff.
+
+### Rolling energy regression
+
+Run `dice_sim.exe --dice 8 --hz 20000 --speed 2.7 --seed 2885315842` and select die 3. In the Release replay its mechanical energy varied by 6.20e-11 J peak to peak from 0.5 to 30 s. The original solver gained approximately 2.42e-5 J in that interval.
+
+`replay_tests` also isolates the original 10 s state and tracks peak absolute energy error for five seconds. This keeps the starting conditions identical across rates, even if early collisions change. At 5000, 10000 and 20000 Hz the errors were 1.09e-10, 2.72e-11 and 6.79e-12 J. The test checks continued support, slip, convergence, frictionless motion and lift-off.
 
 ### Performance checks
 
@@ -253,7 +269,7 @@ To compare builds, run the same seeds and settings in Release, repeat the timing
 .\cmake-build-local-release\dice_batch.exe --rolls 768 --dice 1 --threads 12 --hz 20000 --speed 6.3 --seed 3557216457 --csv timing.csv
 ```
 
-Median throws per second over three runs on the Ryzen 5 5600, GCC 14.2 Release, using the settings above with the listed dice and throw counts. All 1,056 rows matched byte for byte between the original and optimized builds.
+Historical results before the rolling contact change show median throws per second over three runs on the Ryzen 5 5600, GCC 14.2 Release, using the settings above with the listed dice and throw counts. All 1,056 rows matched byte for byte between the original and optimized builds.
 
 | Dice | Throws | Before | After | Speedup |
 | ---: | ---: | ---: | ---: | ---: |
