@@ -119,6 +119,12 @@ Each die has its own color and matching result square. A dash means no result ye
 
 The top strip shows the configured rate, status, settled face, rendered frames per second, actual updates per wall-clock second and mean microseconds per physics step. The last three readings refresh every half second. Timing covers the physics step, impact reporting and result observers, including clock overhead. Recording, manual seeks and rendering are excluded. Ready and paused states perform no automatic steps. At 10000 Hz, real-time playback allows 100 microseconds per update including overhead. Slow motion requests 1000 updates per real second at that setting. Paused frames continue to render.
 
+## Working together
+
+The project owner can run commands in CLion's PowerShell terminal and handle steps that require local access. If permissions or tooling block a routine step, **ask the owner for help promptly**. Explain what failed, give the shortest safe command or action, say where to run it and describe what success looks like. Avoid elaborate workarounds. Continue independent work and verify the result once the owner has completed the step.
+
+Keep `main` as the tested baseline. Check `git status` before editing, then create or reuse a separate `feature/`, `fix/` or `perf/` branch for the task. Preserve unrelated work, run the relevant tests and merge into `main` only with the owner's approval.
+
 ## Structure
 
 | File | Responsibility |
