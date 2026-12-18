@@ -2,6 +2,8 @@
 
 A C++23 simulator for one to eight interacting, uniform six-sided dice in a rectangular tray. The double-precision physics library has no graphics, input, timing or random-number dependencies. The interactive program uses GLFW and compatibility OpenGL.
 
+**Current state.** Both the interactive simulator and the parallel batch runner use rounded rigid bodies, continuous collision checks and a fixed timestep. The rolling contact solver addresses the earlier energy gain on a spinning corner. The separate twist model lets the corner lose energy through friction. Press the **C key** to compare the two contact settings on the same throw. [The three-die reference run](#three-die-reference-run) gives a reproducible check of the current defaults at high speed. [Material calibration](#limits-and-next-steps) is the next physics priority.
+
 ![Close-up of the default 1.5 mm edge and corner radius in the OpenGL renderer](docs/rounded.png)
 
 ## Launch in CLion on Windows 11
@@ -131,6 +133,8 @@ The top strip shows the configured rate, status, settled face, rendered frames p
 The project owner can run commands in CLion's PowerShell terminal and handle steps that require local access. If permissions or tooling block a routine step, **ask the owner for help promptly**. Explain what failed, give the shortest safe command or action, say where to run it and describe what success looks like. Avoid elaborate workarounds. Continue independent work and verify the result once the owner has completed the step.
 
 Keep `main` as the tested baseline. Check `git status` before editing, then create or reuse a separate `feature/`, `fix/` or `perf/` branch for the task. Preserve unrelated work, run the relevant tests and merge into `main` only with the owner's approval.
+
+The owner normally runs `git push` manually. Keep routine CSV exports local. The tracked experiments are historical references. See [AGENTS.md](AGENTS.md) for the development workflow and verification commands.
 
 ## Structure
 
@@ -285,6 +289,27 @@ Run `dice_sim.exe --dice 8 --hz 20000 --speed 2.7 --seed 2885315842 --corner-mpa
 With the 10 MPa patch, the same isolated state lost 0.2072 mJ during the first second. The energy decreased at every step. Absolute errors against an 80000 Hz reference were 7.25e-9, 1.77e-9 and 4.26e-10 J at 5000, 10000 and 20000 Hz. The rounded suite also checks the analytic torque on a vertical body diagonal, both directions, near-zero spin, different loads and stiffnesses, and neighboring contacts.
 
 The nine timeout seeds from [the saved eight-die experiment](docs/throws-2885315038.csv) still timed out in point mode. At 10 MPa, seven settled by the same ten-second cutoff, including seed 2885315842 at 3.99575 s. The two remaining throws, 2885322983 and 2885317951, settled at 11.87530 and 13.06000 s when continued. These selected cases are useful for regression checks. They do not measure an overall timeout rate or establish a real material stiffness.
+
+### Three-die reference run
+
+The local export `docs/throws-3969314573.csv` covers 10,000 consecutive seeds starting at 3969314573. It is intentionally ignored by Git. To reproduce it from a clean checkout, run this from the project root using a fresh output filename.
+
+```powershell
+.\cmake-build-local-release\dice_batch.exe --rolls 10000 --dice 3 --hz 20000 --speed 3 --radius-mm 1.5 --corner-mpa 10 --seed 3969314573 --csv throws-check.csv
+.\cmake-build-local-release\dice_sim.exe --stats-csv throws-check.csv
+```
+
+The saved run had **9,960 complete, 37 tilted and 3 timed out**. Among complete throws the mean sum was 10.4503 and the mean settlement time was 0.83697 s. Counts for faces 1 through 6 were 5027, 5031, 5017, 4978, 4929 and 4898. These results exclude incomplete throws and do not establish fairness.
+
+An independent Release batch with ten workers matched all 10,000 statuses, faces and sums. Comparing CSV fields showed small differences in 23 rows. Peak normal impulses differed by at most 9.37e-16 N s. Settlement took 15 fewer ticks for seed 3969316918 and 26 fewer for 3969319047 (0.75 and 1.30 ms). The cause is unconfirmed. Compare outcomes and numerical errors separately when checking a different build. The same-build worker-count test still requires byte-identical exports.
+
+All three timeouts still had a spinning die under load at ten seconds. The Release replay produced the following results when continued beyond the batch cutoff. In Stats, select **Timeout**, browse with the arrow keys, press **B** and then **P** at the cutoff. The later results do not change the saved statistics.
+
+| Seed | Die | Spin at 10 s (rad/s) | Group settled (s) | Final sum |
+| ---: | ---: | ---: | ---: | ---: |
+| 3969317463 | 2 | 201.3 | 11.32435 | 8 |
+| 3969321334 | 1 | 172.8 | 10.70665 | 7 |
+| 3969322312 | 3 | 222.3 | 25.79835 | 15 |
 
 ### Performance checks
 
