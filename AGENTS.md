@@ -2,6 +2,12 @@
 
 Start with [the README](README.md), especially [Structure](README.md#structure), [Validation](README.md#validation) and [Limits and next steps](README.md#limits-and-next-steps). It contains the current model, commands, regression seeds and remaining work. Check the actual branch and files before relying on historical results.
 
+## Next implementation
+
+Build the [Solver Inspector](README.md#solver-inspector) before material calibration. The diagnostic trace used for seed 309141831 was temporary. No tracing API is installed.
+
+Restore a scratch trial with `Recording::seek` at the tick before the selected impact. Replay one tick with the recorded settings and collect per-contact passes from `Solver::solve` in `src/physics.cpp`. Distinguish multiple solver calls within a tick. Keep tracing opt-in and avoid storing iteration histories during normal playback or batch runs. Verify that traced and untraced steps produce identical states and impact reports, and that inspection preserves the live trial and timeline.
+
 ## Git workflow
 
 - Follow [Working together](README.md#working-together). When access is blocked, ask the owner promptly for the specific local step.

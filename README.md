@@ -2,7 +2,7 @@
 
 A C++23 simulator for one to eight interacting, uniform six-sided dice in a rectangular tray. The double-precision physics library has no graphics, input, timing or random-number dependencies. The interactive program uses GLFW and compatibility OpenGL.
 
-**Current state.** Both the interactive simulator and the parallel batch runner use rounded rigid bodies, continuous collision checks and a fixed timestep. The rolling contact solver addresses the earlier energy gain on a spinning corner. The separate twist model lets the corner lose energy through friction. Press the **C key** to compare the two contact settings on the same throw. [The three-die reference run](#three-die-reference-run) gives a reproducible check of the current defaults at high speed. [Material calibration](#limits-and-next-steps) is the next physics priority.
+**Current state.** Both the interactive simulator and the parallel batch runner use rounded rigid bodies, continuous collision checks and a fixed timestep. The rolling contact solver addresses the earlier energy gain on a spinning corner. The separate twist model lets the corner lose energy through friction. Press the **C key** to compare the two contact settings on the same throw. [The three-die reference run](#three-die-reference-run) gives a reproducible check of the current defaults at high speed. The next milestone is the [Solver Inspector](#solver-inspector).
 
 ![Close-up of the default 1.5 mm edge and corner radius in the OpenGL renderer](docs/rounded.png)
 
@@ -353,5 +353,18 @@ At each of 10000 and 20000 Hz, 999 of 1000 throws settled within ten seconds. Th
 - Sweeps start outside the 2 micrometre contact tolerance. Already touching shapes use the contact solver, with extra subdivisions for fast motion when the sweep bound allows renewed contact. Very short separations and recontacts inside that tolerance can merge. After 64 substeps, the engine integrates any remaining time discretely and sets `StepReport::sweepLimitReached`. This fallback can miss impacts at extreme speeds.
 - Geometric projection can perturb potential energy, and finite iterations or contact order can affect simultaneous impacts. Use 2000 Hz or higher for normal throws.
 - The current limit is eight identical cubes sharing one material model. Pair checks scale quadratically. Tall stacks and dense contact networks can reach the iteration limit, especially in Debug.
-- The next milestone is **material calibration**. Measure edge radius, bounce heights, slide distances and spin decay on a real die and tray. Use these measurements to fit the contact parameters and assess whether rolling resistance is needed.
+
+### Solver Inspector
+
+**Planned next.** Select an impact on the paused timeline and step through the solver iterations without advancing simulated time. The inspector should show how a contact converges and why the solver stopped.
+
+- List each solver call within the tick separately. Show the bodies, contact points, pass count, iteration limit and termination reason.
+- For each pass, show accumulated normal and friction impulses, friction usage, target and actual relative normal speed, and sliding speed. Plot the largest impulse correction divided by mass against the stopping threshold. Show normal speed error separately.
+- Draw contact normals, impulse vectors and the friction cone at the impact pose. Keep inspection independent of playback and batch runs.
+
+Try `--seed 309141831 --dice 8 --hz 20000 --speed 1 --radius-mm 1.5 --corner-mpa 10`. At tick 3682 (0.18410 s), a temporary trace on build `ea01661` measured one D2/D1 contact. The impact solve converged in 16 passes with a normal impulse of 1.215354 mN·s. A separate one-pass solve applied zero impulse as the dice separated. Use this as a reference when checking the display.
+
+### Later milestones
+
+- **Material calibration** follows the inspector. Measure edge radius, bounce heights, slide distances and spin decay on a real die and tray. Use these measurements to fit the contact parameters and assess whether rolling resistance is needed.
 - After that, introduce a full body-frame inertia tensor. For version-independent archives, serialize the exact initial states and model parameters together with build metadata and the solver version.
