@@ -1,0 +1,10 @@
+/.deps/
+/.idea/
+/cmake-build-*/
+/build/
+/backups/
+/throws-*.csv
+/docs/throws-*.csv
+!/throws-3557216457-replay.csv
+!/docs/throws-2885315038.csv
+!/docs/throws-656021209.csv

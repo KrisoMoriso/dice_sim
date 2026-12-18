@@ -1,0 +1,17 @@
+# Use fresh paths so the test cannot truncate a previous export.
+string(RANDOM LENGTH 16 id)
+foreach(n IN ITEMS 1 4)
+    set(file "${CMAKE_CURRENT_BINARY_DIR}/batch-${id}-${n}.csv")
+    execute_process(COMMAND "${BATCH}" --threads ${n} --seed 5600 --dice 3 --rolls 8 --csv "${file}"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    file(STRINGS "${file}" rows)
+    list(LENGTH rows count)
+    if(NOT count EQUAL 9 OR NOT "${rows}" MATCHES "5600,3,2000,complete")
+        message(FATAL_ERROR "Unexpected batch rows")
+    endif()
+    file(SHA256 "${file}" hash${n})
+    file(REMOVE "${file}")
+endforeach()
+if(NOT hash1 STREQUAL hash4)
+    message(FATAL_ERROR "Batch output changed with thread count")
+endif()

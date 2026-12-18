@@ -1,0 +1,223 @@
+#include <dice/batch.hpp>
+#include <dice/csv.hpp>
+
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+using namespace dice;
+
+void check(bool valid, const char* message) {
+    if (!valid)
+        throw std::runtime_error(message);
+}
+
+void identical(const Trial& a, const Trial& b, int count) {
+    check(a.tick == b.tick && a.total == b.total && a.impactSteps == b.impactSteps &&
+          a.pairSteps == b.pairSteps && a.peakImpulse == b.peakImpulse, "trial counters differ");
+    check(a.impact.a == b.impact.a && a.impact.b == b.impact.b &&
+          a.impact.impulse == b.impact.impulse && a.impact.approach == b.impact.approach &&
+          a.impact.normal == b.impact.normal && a.impact.point == b.impact.point,
+          "impact differs");
+    for (int i = 0; i < count; ++i) {
+        const auto& x = a.bodies[i];
+        const auto& y = b.bodies[i];
+        check(x.pose.center == y.pose.center && x.pose.orientation == y.pose.orientation &&
+              x.momentum == y.momentum && x.angularMomentum == y.angularMomentum,
+              "reconstructed physical state differs");
+        check(a.face(i) == b.face(i), "result differs");
+    }
+}
+
+void replay(int hz, double radius = Cube{}.radius) {
+    Experiment config;
+    config.hz = hz;
+    config.cube.radius = radius;
+    Trial trial;
+    Recording recording;
+    recording.start(config, 5600, trial);
+    const Trial start = trial;
+    Trial independent;
+    independent.launch(config, 5600);
+    identical(trial, independent, config.count);
+
+    Trial first;
+    while (!trial.total && trial.tick < 2 * hz) {
+        trial.step(config);
+        if (trial.impact.impulse > 0 && !first.tick)
+            first = trial;
+        recording.append(trial);
+    }
+    const Trial final = trial;
+    check(final.total > 0 && final.pairSteps > 0, "no complete group result");
+    check(first.tick > 0 && first.impact.approach > config.tray.bounceThreshold,
+          "expected impact");
+    check(recording.impacts().size() == std::size_t(final.impactSteps), "impact history length");
+    check(recording.adjacent(0, true) == first.tick &&
+          recording.adjacent(first.tick, false) == 0, "marker navigation");
+    recording.seek(trial, -5);
+    identical(trial, start, config.count);
+    recording.seek(trial, first.tick - 1);
+    trial.step(config);
+    identical(trial, first, config.count);
+    recording.seek(trial, final.tick - 1);
+    check(!trial.total, "settled too early");
+    trial.step(config);
+    identical(trial, final, config.count);
+    recording.seek(trial, 0);
+    while (trial.tick < final.tick) {
+        trial.step(config);
+        recording.append(trial);
+    }
+    identical(trial, final, config.count);
+    check(recording.end() == final.tick && recording.impacts().size() == std::size_t(final.impactSteps),
+          "duplicate frames during replay");
+    recording.start(config, 0, trial);
+    check(recording.end() == 0 && recording.impacts().empty() && recording.frames().size() == 1,
+          "new throw retained old data");
+}
+
+void launchSpeed() {
+    Experiment config;
+    config.count = maxDice;
+    Trial normal, fast;
+    normal.launch(config, 5600);
+    config.launchSpeed = 10;
+    fast.launch(config, 5600);
+    for (int i = 0; i < maxDice; ++i) {
+        const auto& a = normal.bodies[i];
+        const auto& b = fast.bodies[i];
+        check(b.momentum == a.momentum * Vec(10, 1, 10), "horizontal speed multiplier");
+        check(b.angularMomentum == a.angularMomentum, "launch speed changed spin");
+    }
+    for (int step = 0; step < config.hz; ++step) {
+        fast.step(config);
+        for (const auto& body : fast.bodies) {
+            const auto& p = body.pose.center;
+            check(std::abs(p.x) < config.tray.width / 2 && std::abs(p.z) < config.tray.depth / 2
+                  && p.y > 0, "fast throw escaped the tray");
+        }
+    }
+}
+
+void energy() {
+    Experiment config;
+    config.count = 1;
+    Trial trial;
+    trial.launch(config, 10);
+    auto& s = trial.bodies[0];
+    const double initial = mechanicalEnergy(s, config);
+    for (int i = 0; i < 80; ++i)
+        trial.step(config);
+    check(initial > 0 && std::abs(mechanicalEnergy(s, config) - initial) < 1e-14,
+          "mechanical energy during free flight");
+    State resting;
+    resting.pose.center.y = config.cube.side / 2;
+    check(mechanicalEnergy(resting, config) == 0, "rest energy reference");
+}
+
+void savedFailures() {
+    const std::string header = "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,"
+        "peak_normal_impulse_Ns,total,die_1,die_2,radius_mm,launch_speed\r\n";
+    std::istringstream input(header +
+        "4294967295,2,20000,complete,10000,1,1,0.01,8,2,6,1.5,2.7\r\n"
+        "0,2,20000,tilted,200000,1,1,0.01,,,X,1.5,2.7\r\n"
+        "3,2,20000,timeout,200000,1,1,0.01,,3,,1.5,2.7\r\n"
+        "5,2,20000,tilted,200000,1,1,0.01,,X,X,1.5,2.7\r\n");
+    const auto saved = readStatsCsv(input);
+    const auto& failed = saved.failures;
+    check(saved.stats.finished == 4 && saved.stats.complete == 1 && saved.stats.meanSum() == 8 &&
+          saved.stats.config.launchSpeed == 2.7 && saved.stats.config.hz == 20000 &&
+          failed.tilted.size() == 2 && failed.timeouts.size() == 1 &&
+          failed.tilted[0].seed == 0 && failed.tilted[0].die == 1 &&
+          failed.tilted[1].seed == 5 && failed.tilted[1].die == 0 &&
+          failed.timeouts[0].seed == 3 && failed.timeouts[0].die == 1,
+          "CSV replay candidates or explicit seeds");
+    for (const auto* row : {"1,2,2000,complete,5,0,0,0,10,3,7,1.5,1",
+                            "1,2,2000,tilted,20000,0,0,0,,2,,1.5,1", "1,2,2000"}) {
+        std::istringstream bad(header + row);
+        bool rejected = false;
+        try { readStatsCsv(bad); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "invalid saved throw accepted");
+    }
+}
+
+void statistics() {
+    Statistics stats;
+    stats.config.count = 2;
+    stats.config.hz = 2000;
+    stats.requested = 4;
+    stats.add({{1, 6}, 7, 1000});
+    stats.add({{3, 6}, 9, 2000});
+    stats.add({{5, -1}, 0, 20000, 0, 0, 0, true});
+    stats.add({{4, 0}, 0, 20000});
+    check(!stats.running() && stats.complete == 2 && stats.tilted == 1 && stats.timeouts() == 1,
+          "batch classification");
+    check(stats.meanSum() == 8 && stats.meanTime() == 0.75 && stats.sums[7] == 1 &&
+          stats.sums[9] == 1 && stats.faces[6] == 2 && !stats.faces[4] && !stats.faces[5],
+          "incomplete throw biased summary");
+
+    Experiment config;
+    config.hz = 500;
+    config.launchSpeed = 2.5;
+    Batch batch(config, 5600, 12, 3);
+    batch.wait();
+    const auto done = batch.snapshot();
+    check(done.finished == 12 && done.complete && !done.running() &&
+          std::accumulate(done.faces.begin(), done.faces.end(), 0u) == 3*done.complete &&
+          std::accumulate(done.sums.begin(), done.sums.end(), 0u) == done.complete,
+          "parallel histogram totals");
+    std::ostringstream csv;
+    batch.writeCsv(csv);
+    std::istringstream exported(csv.str());
+    const auto loaded = readStatsCsv(exported);
+    const auto failed = batch.failures();
+    check(loaded.stats.faces == done.faces && loaded.stats.sums == done.sums &&
+          failed.tilted.size() == done.tilted && failed.timeouts.size() == done.timeouts(),
+          "batch replay list or CSV round trip");
+    check(csv.str().contains("radius_mm,launch_speed") && csv.str().contains(",1.5,2.5\n"),
+          "missing CSV launch settings");
+    auto exportPath = std::filesystem::path(u8"rzuty-kość-");
+    exportPath += std::to_string(std::random_device{}()) + ".csv";
+    check(bool(exportCsv(batch, exportPath / "test.csv")), "export to a missing folder succeeded");
+    check(!exportCsv(batch, exportPath), "export to a Unicode filename failed");
+    check(exportCsv(batch, exportPath) == std::errc::file_exists, "export did not reject an existing file");
+    {
+        std::ifstream saved(exportPath, std::ios::binary);
+        std::ostringstream bytes;
+        bytes << saved.rdbuf();
+        check(bytes.str() == csv.str(), "saved CSV was altered");
+    }
+    std::filesystem::remove(exportPath);
+    Batch interrupted(config, 5600, 100000, 2);
+    interrupted.cancel();
+    const auto partial = interrupted.snapshot();
+    const auto replayable = interrupted.failures();
+    check(replayable.tilted.size() + replayable.timeouts.size() == partial.finished - partial.complete,
+          "unfinished rows in cancelled batch replay");
+    check(partial.cancelled && !partial.running() && partial.finished < partial.requested,
+          "cancelled batch did not stop");
+}
+} // namespace
+
+int main() {
+    try {
+        energy();
+        savedFailures();
+        statistics();
+        launchSpeed();
+        for (int hz : {500, 1777, 2000, 4000, 10000, 20000})
+            replay(hz);
+        replay(2000, 0);
+        replay(2000, 0.004);
+        std::cout << "Replay and energy checks passed\n";
+    } catch (const std::exception& e) {
+        std::cerr << "Failure: " << e.what() << '\n';
+        return 1;
+    }
+}
