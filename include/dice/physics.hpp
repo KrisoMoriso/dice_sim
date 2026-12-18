@@ -31,6 +31,7 @@ struct Tray {
     double restitution = 0.42;
     double friction = 0.38;
     double bounceThreshold = 0.04; // m/s
+    double cornerModulus = 10e6; // Pa, effective die/floor modulus. Zero selects ideal point contact.
 };
 
 struct Pose {
@@ -70,6 +71,7 @@ struct Impact {
 
 struct StepReport {
     std::bitset<maxDice> supported; // upward normal impulse in the last substep
+    std::array<double, maxDice> twistImpulse{}; // torque integrated about +Y (N m s), corner patch only
     bool diceContact = false;     // pair impulse at any point in the step
     bool sweepLimitReached = false; // remaining time used a discrete step
     Impact strongest;

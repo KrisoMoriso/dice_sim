@@ -53,6 +53,7 @@ int sumAt(const Display& display, double x, double y);
 
 // Hit-test in normalized window coordinates, with the origin at top left.
 bool clickOverlay(Display& display, double x, double y);
+bool contactButtonHit(const Display& display, double x, double y);
 bool adjustLaunchSpeed(Display& display, double x, double y, bool captured);
 // Returns no value outside the scrubber unless the pointer is captured.
 std::optional<int> scrubTick(const Display& display, int end, double x, double y, bool captured);

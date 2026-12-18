@@ -25,6 +25,7 @@ struct Trial {
     int pairSteps = 0;
     double peakImpulse = 0;
     Impact impact;
+    std::array<double, maxDice> twistTorque{}; // N m, mean over the last tick
 
     void launch(const Experiment& settings, std::uint32_t seed);
     void step(const Experiment& settings);
@@ -49,6 +50,7 @@ public:
     int adjacent(int tick, bool forward) const;
     int end() const { return last; }
     int spacing() const { return stride; }
+    const Experiment& settings() const { return config; }
     std::span<const Trial> frames() const { return samples; }
     std::span<const Marker> impacts() const { return events; }
 private:

@@ -201,6 +201,7 @@ constexpr int speedStart = 332, speedMargin = 178;
 constexpr double speedRange = 9.0; // 1x through 10x
 constexpr int trackStart = 128;
 constexpr int trackMargin = 138;
+constexpr int contactWidth = 136;
 
 // Resample the recorded series onto a fixed-width display grid. Each column
 // covers the change since its predecessor so steep collision jumps stay visible.
@@ -256,7 +257,10 @@ void graphs(const Display& d, int left, int h, const Experiment& config,
             energy += mechanicalEnergy(frame.bodies[i], config);
         return energy;
     });
-    std::snprintf(text, sizeof(text), "0 S      AUTO SCALE     %6.3f S", double(end) / d.hz);
+    if (config.tray.cornerModulus > 0 && config.cube.radius > 0)
+        std::snprintf(text, sizeof(text), "TWIST %+.2E NM    %6.3f S", trial.twistTorque[d.selected], double(end) / d.hz);
+    else
+        std::snprintf(text, sizeof(text), "0 S      AUTO SCALE     %6.3f S", double(end) / d.hz);
     label(left + 12, h-footer-13, text, muted);
 }
 
@@ -306,7 +310,8 @@ void telemetry(const Display& d, int w, int h, const Cube& cube, const Tray& tra
     }
 }
 
-void timeline(const Display& d, int w, int h, const Trial& trial, const Recording& recording) {
+void timeline(const Display& d, int w, int h, const Trial& trial, const Recording& recording,
+              const Cube& cube, const Tray& tray) {
     const int top = h - footer;
     const int width = w - trackStart - trackMargin;
     color(0x132229);
@@ -316,7 +321,7 @@ void timeline(const Display& d, int w, int h, const Trial& trial, const Recordin
         label(14, top + 11, "THROW WITH SPACE", mint);
         label(14, top + 26, "1-8 DICE  R RESET", ivory);
         label(trackStart, top + 11, "DRAG TIMELINE TO INSPECT IMPACTS", muted);
-        label(trackStart, top + 26, "B REPLAY    ARROWS STEP    F FOLLOW", ivory);
+        label(trackStart, top + 26, "B REPLAY   ARROWS STEP", ivory);
     } else {
         const int end = std::max(d.hz, recording.end());
         auto x = [&](int tick) { return trackStart + int(double(width) * tick / end); };
@@ -349,9 +354,21 @@ void timeline(const Display& d, int w, int h, const Trial& trial, const Recordin
         } else {
             label(trackStart, top+26, "DICE", 0xff8071);
             label(trackStart+36, top+26, "TRAY", gold);
-            label(trackStart+75, top+26, "DRAG TO SEEK   B REPLAY", muted);
+            label(trackStart+75, top+26, "SEEK   B REPLAY", muted);
         }
     }
+    const int left = w - trackMargin - contactWidth;
+    color(cube.radius == 0 ? 0x1b2b31 : 0x254942);
+    rect(left, top+22, contactWidth, 16);
+    if (cube.radius == 0)
+        std::snprintf(text, sizeof(text), "SHARP CORNERS");
+    else if (tray.cornerModulus == 0)
+        std::snprintf(text, sizeof(text), "POINT / C %s", d.ready ? "TOGGLE" : "COMPARE");
+    else
+        std::snprintf(text, sizeof(text), "%.0f MPA / C %s", tray.cornerModulus / 1e6,
+                      d.ready ? "TOGGLE" : "COMPARE");
+    label(left + contactWidth/2 - 3*int(std::string_view(text).size()), top+26, text,
+          cube.radius == 0 ? muted : mint);
     color(d.paths ? mint : 0x254942);
     rect(w-122, top+6, 50, 16);
     label(w-115, top+11, "V PATH", d.paths ? 0x0b141a : mint);
@@ -386,7 +403,7 @@ constexpr int statsWidth = 564, statsHeight = 316;
 constexpr int sumLeft = 298, sumWidth = 244, sumBase = 249;
 constexpr std::array sizes{100u, 1000u, 10000u, 100000u};
 
-void statisticsPanel(const Display& d, int w, int h, const Cube& cube) {
+void statisticsPanel(const Display& d, int w, int h, const Cube& cube, const Tray& tray) {
     const auto& s = d.stats;
     const bool running = s.running();
     const int x = (w-statsWidth)/2, y = (h-statsHeight)/2;
@@ -406,9 +423,24 @@ void statisticsPanel(const Display& d, int w, int h, const Cube& cube) {
     rect(x,y,statsWidth,2);
     label(x+16,y+14,"THROW STATISTICS",ivory,2);
     button(476,11,72,"ESC CLOSE",false);
-    std::snprintf(text,sizeof(text),"%dD6   %d HZ   %.1fX   %.2G MM",d.count,d.nextHz,
+    std::snprintf(text,sizeof(text),"NEXT  %dD6  %d HZ  %.1fX  %.2G MM",d.count,d.nextHz,
                   d.launchSpeed,cube.radius*1000);
-    label(x+236,y+18,text,muted);
+    label(x+220,y+10,text,muted);
+    auto contact = [](char* dst, std::size_t size, const Cube& c, const Tray& t) {
+        if (c.radius == 0 || t.cornerModulus == 0)
+            std::snprintf(dst,size,"POINT");
+        else
+            std::snprintf(dst,size,"%.0f MPA",t.cornerModulus / 1e6);
+    };
+    char next[20], current[20];
+    contact(next,sizeof(next),cube,tray);
+    contact(current,sizeof(current),s.config.cube,s.config.tray);
+    std::snprintf(text,sizeof(text),"TIP   %s",next);
+    label(x+220,y+23,text,mint);
+    if (s.requested) {
+        std::snprintf(text,sizeof(text),"RUN TIP  %s",current);
+        label(x+344,y+23,text,muted);
+    }
     label(x+16,y+49,"THROWS",muted);
     for (int i=0; i<int(sizes.size()); ++i) {
         std::snprintf(text,sizeof(text),"%u",sizes[i]);
@@ -592,9 +624,9 @@ void overlay(const Display& d, const Cube& cube, const Tray& tray,
     label(w-88, h-18, "T TELEMETRY", d.telemetry ? 0x0b141a : mint);
     if (d.telemetry)
         telemetry(d, w, h, cube, tray, trial, recording);
-    timeline(d, w, h, trial, recording);
+    timeline(d, w, h, trial, recording, cube, tray);
     if (d.showStats)
-        statisticsPanel(d, w, h, cube);
+        statisticsPanel(d, w, h, cube, tray);
     glEnd();
 }
 } // namespace
@@ -639,6 +671,12 @@ int sumAt(const Display& d, double x, double y) {
         return 0;
     const int first = d.stats.config.count, bins = 5*first+1;
     return first + ((int(x)+1)*bins-1)/sumWidth;
+}
+
+bool contactButtonHit(const Display& d, double x, double y) {
+    const int w = d.width / uiScale(d), h = d.height / uiScale(d);
+    const int right = w - trackMargin;
+    return x*w >= right-contactWidth && x*w < right && y*h >= h-footer+22 && y*h < h-footer+38;
 }
 
 std::optional<int> scrubTick(const Display& d, int end, double x, double y, bool captured) {

@@ -1,6 +1,7 @@
 #include <dice/collision.hpp>
 #include <dice/options.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <numbers>
@@ -97,6 +98,80 @@ void impacts() {
           "corner torque");
 }
 
+State balanced(const Cube& cube, double spin) {
+    State body;
+    body.pose.orientation = Quat(glm::normalize(Vec(1,-1,1)), Vec(0,-1,0));
+    body.pose.center.y = std::sqrt(3.0) * cube.coreHalf() + cube.radius;
+    body.angularMomentum.y = cube.inertia() * spin;
+    return body;
+}
+
+void pureTwist() {
+    // On the vertical body diagonal no shear is needed. Integrating the
+    // pressure over the disk gives a constant torque until spin reaches zero.
+    for (double modulus : {10e6, 80e6}) {
+        Tray tray;
+        tray.cornerModulus = modulus;
+        for (double gravity : {tray.gravity, 2 * tray.gravity}) {
+            tray.gravity = gravity;
+            const double force = die.mass * gravity;
+            const double patch = std::cbrt(3 * force * r / (4 * modulus));
+            const double torque = (3 * std::numbers::pi / 16) * patch * tray.friction * force;
+            for (int hz : {500, 2000, 20000}) {
+                for (double spin : {-120.0, -1e-6, 1e-6, 120.0}) {
+                    State s = balanced(die, spin);
+                    const double initial = s.angularMomentum.y;
+                    const double expected = -std::clamp(initial, -torque / hz, torque / hz);
+                    const auto report = advance(std::span(&s, 1), die, tray, 1.0 / hz);
+                    check(report.supported[0] && std::abs(report.twistImpulse[0] - expected) < 1e-18 &&
+                          std::abs(s.angularMomentum.y - (initial + expected)) < 1e-18 &&
+                          glm::length(s.momentum) < 1e-14, "pure twist torque or zero crossing");
+                }
+            }
+        }
+    }
+
+    for (int mode = 0; mode < 5; ++mode) {
+        Cube cube;
+        Tray tray;
+        if (mode == 0) tray.cornerModulus = 0;
+        if (mode == 1) tray.friction = 0;
+        if (mode == 2) tray.gravity = 0;
+        if (mode == 3) cube.radius = 0;
+        State s = balanced(cube, 100);
+        if (mode == 4) s.pose.center.y += 0.1;
+        const double before = s.angularMomentum.y;
+        const auto report = advance(std::span(&s, 1), cube, tray, 1.0 / 2000);
+        check(report.twistImpulse[0] == 0 && std::abs(s.angularMomentum.y - before) < 1e-18,
+              "unexpected torsional friction");
+    }
+}
+
+void nearbyTwist() {
+    const Tray tray;
+    constexpr double dt = 1.0 / 20000;
+    std::array pair{balanced(die, 120), balanced(die, -120)};
+    // Both conservative swept spheres overlap, and one overlaps a wall.
+    // The actual surfaces are separated throughout the interval.
+    pair[0].pose.center.x = tray.width / 2 - 0.0135;
+    pair[1].pose.center.x = pair[0].pose.center.x - 0.029;
+    auto otherOrder = pair;
+    std::swap(otherOrder[0], otherOrder[1]);
+    const auto report = advance(pair, die, tray, dt);
+    const auto reversed = advance(otherOrder, die, tray, dt);
+    check(!report.diceContact && report.twistImpulse[0] < 0 && report.twistImpulse[1] > 0 &&
+          report.twistImpulse[0] == reversed.twistImpulse[1] &&
+          report.twistImpulse[1] == reversed.twistImpulse[0], "nearby bodies changed corner resistance");
+
+    // A real wall contact must instead use the coupled solver.
+    State touching = balanced(die, 120);
+    const auto q = glm::mat3_cast(touching.pose.orientation);
+    const double extent = h * (std::abs(q[0].x) + std::abs(q[1].x) + std::abs(q[2].x)) + r;
+    touching.pose.center.x = tray.width / 2 - extent;
+    const auto atWall = advance(std::span(&touching, 1), die, tray, dt);
+    check(atWall.twistImpulse[0] == 0, "wall contact treated as an isolated corner");
+}
+
 double tip(int hz) {
     State body;
     constexpr double angle = 0.42;
@@ -135,6 +210,8 @@ int main() {
         properties();
         geometry();
         impacts();
+        pureTwist();
+        nearbyTwist();
         convergenceAndRest();
     } catch (const std::exception& e) {
         std::cerr << "Failure: " << e.what() << '\n';

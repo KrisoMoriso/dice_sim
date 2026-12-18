@@ -14,6 +14,12 @@ Both programs default to a **1.5 mm radius**. Set `--radius-mm 0` for the sharp-
 
 CMake FetchContent uses GLFW 3.4 and GLM 1.0.1. A clean checkout needs internet access on first configure. This workspace has ignored offline source copies in `.deps/glfw` and `.deps/glm`, each with its own CMakeLists.txt. Explicit `FETCHCONTENT_SOURCE_DIR_GLFW` and `FETCHCONTENT_SOURCE_DIR_GLM` cache paths take priority. GLM's older CMake policy declarations can cause harmless deprecation warnings on CMake 4.
 
+### Compare a spinning die
+
+Use CLion program arguments `--dice 8 --hz 20000 --speed 2.7 --seed 2885315842`. Select the third die, press **F** to follow and **G** for graphs. Watch the blue die spin, tip and settle. **C** or **Compare** replaces the recording with the same launch under the other corner model. Press it again to switch back. The button shows the **current** setting. **B** replays the current model.
+
+Both programs accept `--corner-mpa` in whole megapascals. The default **10 MPa** is an illustrative soft contact. Higher values up to 100000 represent stiffer contact and less resistance to twist. **0** selects ideal point contact. The setting affects sustained rolling on a single rounded floor corner. Sharp dice ignore it. In the graphs, **TWIST** shows the selected die's signed torque about +Y from the patch alone, averaged over the last physics tick in N m.
+
 ### Try a recorded collision
 
 Launch `dice_sim` with **Program arguments** `--seed 5600 --dice 3 --hz 2000`. It throws immediately and holds the first complete result. Press **G** for graphs, **V** for paths and **J** to jump back to an impact. Press **Left** and **Right** to compare the states just before and after the impulse. Press **T** to close the panel or **G** to return to numerical values. Press **B** to play again from the same initial conditions.
@@ -61,7 +67,7 @@ Open an existing simulator export from the project directory with the following 
 .\cmake-build-local-release\dice_sim.exe --stats-csv .\docs\throws-2885315038.csv
 ```
 
-In CLion, use `--stats-csv` followed by the absolute path or a path relative to the run configuration's working directory. This reads the current unmodified CSV format, including the radius and launch speed columns. It rebuilds charts from saved rows without running the batch. The original elapsed time and worker count are unavailable. Only the selected throw is simulated again, using its explicit seed. Reproduction depends on the physics build and random number implementation. Starting a new batch replaces the loaded view and leaves the CSV untouched.
+In CLion, use `--stats-csv` followed by the absolute path or a path relative to the run configuration's working directory. The loader restores settings from the file and rebuilds charts without running the batch. Exports with `radius_mm` and `launch_speed` but no `corner_mpa` automatically select point contact. New exports store the modulus, including zero. The original elapsed time and worker count are unavailable. Only the selected throw is simulated again, using its explicit seed. Reproduction depends on the physics build and random number implementation. Starting a new batch replaces the loaded view and leaves the CSV untouched.
 
 The [example CSV](docs/throws-656021209.csv) contains all 1000 trials from the screenshot. In this run 993 throws completed, seven ended tilted and none timed out. The mean sum across complete throws was 10.525.
 
@@ -74,12 +80,12 @@ The `dice_batch` target uses the same fixed-step simulation, initial conditions 
 .\cmake-build-local-release\dice_sim.exe --dice 3 --hz 2000 --seed 6121
 ```
 
-The first command prints a face histogram, sum counts, mean time to a complete result, unresolved counts and throughput. It writes one row per trial in seed order. Omit `--csv` for console output only. CSV creation refuses to overwrite an existing file. The second command plays one trial from that sequence. Match the build, count, rate, seed, `radius_mm` and `launch_speed` columns. Both programs accept `--speed 1` through `--speed 10` for the horizontal launch multiplier. For older sharp-cube CSVs use `--radius-mm 0`. The launch uses standard library distributions, so seeds alone do not guarantee identical results across compilers, standard libraries or changes to the simulator.
+The first command prints a face histogram, sum counts, mean time to a complete result, unresolved counts and throughput. It writes one row per trial in seed order. Omit `--csv` for console output only. CSV creation refuses to overwrite an existing file. The second command plays one trial from that sequence. Match the build, count, rate, seed, `radius_mm`, `launch_speed` and `corner_mpa` columns. Both programs accept `--speed 1` through `--speed 10` for the horizontal launch multiplier. For older sharp-cube CSVs use `--radius-mm 0`. The launch uses standard library distributions, so seeds alone do not guarantee identical results across compilers, standard libraries or changes to the simulator.
 
 - Defaults are 100 throws, 3 dice, 2000 Hz, seed 5600 and the detected hardware thread count capped at 32. The limits are 1 to 1000000 throws and 1 to 64 workers. Workers use a shared index and write independent rows. The seed of row i is the unsigned 32-bit starting seed plus i, starting at zero and wrapping on overflow.
 - Each trial stops at the first valid group total or 10 simulated seconds. The summary histograms and mean time include complete throws only. Tilted and timed-out groups remain in the CSV. An X marks a tilted die, an empty face marks an unresolved one, and an empty total means incomplete. Excluding such throws can bias statistics.
 - `impact_steps` counts steps with at least one loaded contact closing faster than the restitution threshold. `pair_contact_steps` counts steps with any die-to-die normal impulse, including persistent support. Neither is a count of distinct collisions. `peak_normal_impulse_Ns` is the largest individual qualifying normal impulse in newton-seconds.
-- In a local Release run using MSYS2 GCC 14.2, the command above and its one-worker equivalent produced byte-identical CSVs at about 635 and 83 throws/s respectively. Of 1000 rounded throws, 992 completed, seven ended tilted and seed 6210 timed out. Throughput depends strongly on contact density and machine load.
+- In a local Release run using MSYS2 GCC 14.2 with ten workers, 993 of the 1000 rounded throws above completed, seven ended tilted and none timed out. Throughput depends strongly on contact density and machine load.
 
 ## Controls
 
@@ -93,6 +99,7 @@ The first command prints a face histogram, sum counts, mean time to a complete r
 | N or Right | Advance one physics step and remain paused. Hold to repeat |
 | Left | Rewind one physics step and pause. Hold to repeat |
 | B | Replay the current throw from its initial state |
+| C or Compare | Switch between the configured corner patch and point contact. With a recording, start again with the same seed, launch speed and rate. Pending speed and rate stay queued. In Ready, toggle the model for the next throw or batch |
 | Drag timeline | Seek within the recorded portion and pause |
 | J / K or [ / ] | Jump to previous / next recorded impact, or the corresponding endpoint |
 | V or Path | Toggle center trajectories |
@@ -158,6 +165,7 @@ World coordinates are right-handed with +Y up, the floor at y = 0 and the tray c
 | Restitution e | 0.42 |
 | Coulomb coefficient mu | 0.38 |
 | Minimum approach speed for rebound | 0.04 m/s |
+| Effective modulus E* for corner spin | 10 MPa (uncalibrated) |
 
 The die is the Minkowski sum of a cube of half-width `b = a/2 - r` and a sphere of radius r. Its six flat faces meet through twelve quarter cylinders and eight spherical octants. The renderer tessellates this surface, while physics uses its analytic geometry. At the default radius the volume is 4.008 cm³ and the implied uniform density is about 1048 kg/m³. Pips have no mass or depth. The material coefficients and radius are illustrative and have not been calibrated to a specific die or tray.
 
@@ -211,7 +219,22 @@ A die can spin on one corner with essentially zero slip. Advancing it in free fa
 2. Advance the pose with those midpoint velocities. Apply the remaining gravity and solve for zero point velocity at the new arm.
 3. Accept the step only when both normal impulses are compressive and both tangential impulses lie inside their Coulomb disks. The ordinary solver handles sliding, separation, possible changes of corner, nearby walls or dice, rotations above 0.25 rad per interval and failed convergence. Conservative travel bounds keep the alternative trajectory clear of other objects.
 
-No spin damping is applied. Ideal point contact cannot exert a twisting moment about its normal, so a fast top can still time out. The model omits the finite contact patch and air resistance that would slow a real die. Seeded outcomes can change across solver revisions.
+### Resistance to twisting on a rounded corner
+
+An ideal sticking point can spin about its normal without slipping. A real contact has area, so points away from its center move even during pure spin. The model estimates a circular patch using [Hertz contact pressure](https://srb2.sites.stanford.edu/sites/g/files/sbiybj22311/files/media/file/srb2018_ppt1_kerimov.pdf#page=27). For each half-step of duration h/2 use the normal impulse Jn to estimate the contact load F. For a spherical corner of radius r on a plane,
+
+```text
+F = 2 Jn / h
+a = (3 F r / (4 E*))^(1/3)
+p(s) = 3 F / (2 pi a^2) sqrt(1 - (s/a)^2)        0 <= s <= a
+M_max = 2 pi mu integral[0,a] s^2 p(s) ds = (3 pi / 16) mu F a
+```
+
+Here s is distance from the patch center. This gives the [four-thirds power dependence of spin torque on load](https://www.mdpi.com/1996-1944/15/7/2518). Under the default die's weight, the unclipped radius is about 167 micrometres and the pure spin torque is 1.54 micronewton metres. Near an edge the radius is capped at r times the smallest absolute component of the floor normal in body coordinates to keep the patch on the spherical octant.
+
+The two support impulses each include a twist opposing the current normal spin. The corresponding change in shear preserves zero point velocity. A conservative shared budget requires `|J_t| + |J_twist| / (3 pi a / 16) <= mu Jn`, including the extra shear needed to oppose twist. The solver limits the angular impulse to the amount needed to reach zero normal spin. It applies no drag in flight and never chooses a target orientation.
+
+With the patch enabled, a nearby wall or die can pass a tighter isolation check when bounding spheres overlap. The separating gap must exceed the contact tolerance plus the possible surface travel of both objects. Each neighbor could follow either the rolling trajectory or free flight, so the test uses the larger displacement bound. Point mode retains the earlier conservative sphere check for replay compatibility. Near other bodies the comparison can therefore reflect both the torque and a different choice of contact solver.
 
 ### Continuous collision detection
 
@@ -251,13 +274,17 @@ The stack regression checks a pair of slightly tilted, overlapping faces at 2000
 
 The rounded suite checks volume and inertia, face, edge and corner contacts, high-speed grazing hits and misses, elastic energy, torque, stack stability and convergence. For a 20 ms tip at the default radius, the angular errors against an 80000 Hz reference were 0.004325, 0.001060, 0.000190 and 0.000082 radians at 500, 2000, 10000 and 20000 Hz respectively.
 
-All 700 group launches in the Release stress run registered die-to-die impulses, stayed inside the tray, kept pair overlap below 1 micrometre at step boundaries and stayed within the sweep budget. Of 100 eight-die throws at 2000 Hz and normal launch speed, 89 rounded groups and 90 sharp groups settled flat within two simulated seconds. At 500 Hz and 10x launch speed, 91 rounded groups and 95 sharp groups settled within that time. A tilted die or a longer roll leaves the group unresolved at the cutoff.
+All 700 group launches in the Release stress run registered die-to-die impulses, stayed inside the tray, kept pair overlap below 1 micrometre at step boundaries and stayed within the sweep budget. Of 100 eight-die throws at 2000 Hz and normal launch speed, 88 rounded groups and 90 sharp groups settled flat within two simulated seconds. At 500 Hz and 10x launch speed, 91 rounded groups and 95 sharp groups settled within that time. A tilted die or a longer roll leaves the group unresolved at the cutoff.
 
 ### Rolling energy regression
 
-Run `dice_sim.exe --dice 8 --hz 20000 --speed 2.7 --seed 2885315842` and select die 3. In the Release replay its mechanical energy varied by 6.20e-11 J peak to peak from 0.5 to 30 s. The original solver gained approximately 2.42e-5 J in that interval.
+Run `dice_sim.exe --dice 8 --hz 20000 --speed 2.7 --seed 2885315842 --corner-mpa 0` and select die 3. In the point-contact Release replay its mechanical energy varied by 6.20e-11 J peak to peak from 0.5 to 30 s. The original solver gained approximately 2.42e-5 J in that interval.
 
 `replay_tests` also isolates the original 10 s state and tracks peak absolute energy error for five seconds. This keeps the starting conditions identical across rates, even if early collisions change. At 5000, 10000 and 20000 Hz the errors were 1.09e-10, 2.72e-11 and 6.79e-12 J. The test checks continued support, slip, convergence, frictionless motion and lift-off.
+
+With the 10 MPa patch, the same isolated state lost 0.2072 mJ during the first second. The energy decreased at every step. Absolute errors against an 80000 Hz reference were 7.25e-9, 1.77e-9 and 4.26e-10 J at 5000, 10000 and 20000 Hz. The rounded suite also checks the analytic torque on a vertical body diagonal, both directions, near-zero spin, different loads and stiffnesses, and neighboring contacts.
+
+The nine timeout seeds from [the saved eight-die experiment](docs/throws-2885315038.csv) still timed out in point mode. At 10 MPa, seven settled by the same ten-second cutoff, including seed 2885315842 at 3.99575 s. The two remaining throws, 2885322983 and 2885317951, settled at 11.87530 and 13.06000 s when continued. These selected cases are useful for regression checks. They do not measure an overall timeout rate or establish a real material stiffness.
 
 ### Performance checks
 
@@ -297,7 +324,7 @@ At each of 10000 and 20000 Hz, 999 of 1000 throws settled within ten seconds. Th
 ## Limits and next steps
 
 - The collision planes extend indefinitely upward. The visible 12 mm rim marks their base. A high throw can rebound above it. The shadow is a rendering approximation.
-- A common radius on all edges and corners, rigid materials, a shared friction coefficient for sticking and sliding, and the low-speed restitution cutoff approximate real contacts. Air resistance, deformation and rolling resistance are omitted.
+- A common radius, rigid geometry, a shared friction coefficient for sticking and sliding, and the low-speed restitution cutoff approximate real contacts. The patch estimates torsion only during isolated sticking on a rounded floor corner. Impacts, sliding, walls, edges and die-to-die contacts still use point impulses. There is no elastic deformation of the geometry, rolling hysteresis or air resistance.
 - Sweeps start outside the 2 micrometre contact tolerance. Already touching shapes use the contact solver, with extra subdivisions for fast motion when the sweep bound allows renewed contact. Very short separations and recontacts inside that tolerance can merge. After 64 substeps, the engine integrates any remaining time discretely and sets `StepReport::sweepLimitReached`. This fallback can miss impacts at extreme speeds.
 - Geometric projection can perturb potential energy, and finite iterations or contact order can affect simultaneous impacts. Use 2000 Hz or higher for normal throws.
 - The current limit is eight identical cubes sharing one material model. Pair checks scale quadratically. Tall stacks and dense contact networks can reach the iteration limit, especially in Debug.

@@ -40,11 +40,13 @@ SavedStats readStatsCsv(std::istream& input) {
     std::string line;
     requireCsv(bool(std::getline(input, line)));
     if (line.ends_with('\r')) line.pop_back();
+    const bool hasModulus = line.ends_with(",corner_mpa");
+    const auto suffix = hasModulus ? ",radius_mm,launch_speed,corner_mpa" : ",radius_mm,launch_speed";
     std::string header = "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,peak_normal_impulse_Ns,total";
     int count = 0;
-    while (count < maxDice && line != header + ",radius_mm,launch_speed")
+    while (count < maxDice && line != header + suffix)
         header += ",die_" + std::to_string(++count);
-    requireCsv(count && line == header + ",radius_mm,launch_speed");
+    requireCsv(count && line == header + suffix);
 
     while (std::getline(input, line)) {
         requireCsv(s.finished < 1000000);
@@ -92,13 +94,18 @@ SavedStats readStatsCsv(std::istream& input) {
         Experiment config;
         config.count = count;
         config.hz = hz;
-        requireCsv(parseRadius(take(), config.cube) && parseSpeed(rest, config.launchSpeed));
+        requireCsv(parseRadius(take(), config.cube));
+        requireCsv(parseSpeed(hasModulus ? take() : rest, config.launchSpeed));
+        config.tray.cornerModulus = 0;
+        if (hasModulus)
+            requireCsv(parseCornerModulus(rest, config.tray));
         if (!s.finished) {
             s.seed = seed;
             s.config = config;
         }
         requireCsv(hz == s.config.hz && config.cube.radius == s.config.cube.radius &&
-                   config.launchSpeed == s.config.launchSpeed);
+                   config.launchSpeed == s.config.launchSpeed &&
+                   config.tray.cornerModulus == s.config.tray.cornerModulus);
         s.add(row);
         result.failures.add(seed, row, count);
     }

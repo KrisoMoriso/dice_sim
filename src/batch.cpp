@@ -32,6 +32,11 @@ bool parse(int argc, char** argv, Options& options) {
             continue;
         }
         const std::string_view value = argv[i];
+        if (key == "--corner-mpa") {
+            if (!parseCornerModulus(value, options.config.tray))
+                return false;
+            continue;
+        }
         if (key == "--speed") {
             if (!parseSpeed(value, options.config.launchSpeed))
                 return false;
@@ -81,7 +86,8 @@ int main(int argc, char** argv) {
     Options options;
     if (!parse(argc, argv, options)) {
         std::cerr << "Usage: dice_batch [--rolls 1..1000000] [--dice 1..8] [--seed uint32] "
-                     "[--hz 500..20000] [--radius-mm 0..4] [--speed 1..10] [--threads 1..64] [--csv new-file]\n";
+                     "[--hz 500..20000] [--radius-mm 0..4] [--speed 1..10] "
+                     "[--corner-mpa 0..100000] [--threads 1..64] [--csv new-file]\n";
         return 2;
     }
     if (options.csv) {
@@ -93,7 +99,8 @@ int main(int argc, char** argv) {
     }
     std::cout << options.rolls << " throws of " << options.config.count << "d6 at "
               << options.config.hz << " Hz, radius " << options.config.cube.radius * 1000
-              << " mm, speed " << options.config.launchSpeed << "x, first seed " << options.seed << ", "
+              << " mm, corner modulus " << options.config.tray.cornerModulus / 1e6
+              << " MPa (0 = point), speed " << options.config.launchSpeed << "x, first seed " << options.seed << ", "
               << options.threads << " workers" << std::endl;
     Batch batch(options.config, options.seed, options.rolls, options.threads);
     batch.wait();

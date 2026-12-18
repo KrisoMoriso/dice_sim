@@ -21,6 +21,7 @@ using Clock = std::chrono::steady_clock;
 struct App {
     Cube cube;
     Tray tray;
+    double patchModulus = tray.cornerModulus;
     Trial trial;
     Recording recording;
     std::array<Pose, maxDice> previous;
@@ -45,6 +46,8 @@ struct App {
     void useExperiment(const Experiment& config) {
         cube = config.cube;
         tray = config.tray;
+        if (tray.cornerModulus > 0)
+            patchModulus = tray.cornerModulus;
         display.count = config.count;
         display.nextHz = config.hz;
         display.launchSpeed = config.launchSpeed;
@@ -178,6 +181,24 @@ struct App {
         synchronize();
     }
 
+    void compareContact() {
+        if (cube.radius == 0)
+            return;
+        if (tray.cornerModulus > 0)
+            patchModulus = tray.cornerModulus;
+        tray.cornerModulus = tray.cornerModulus > 0 ? 0 : patchModulus;
+        if (display.ready)
+            return;
+        // Recreate the original launch. The slider and rate selector may
+        // already contain different settings for the next random throw.
+        auto config = recording.settings();
+        config.tray = tray;
+        recording.start(config, display.seed, trial);
+        display.replayingFailure = false;
+        display.paused = scrubbing = false;
+        synchronize();
+    }
+
     void step() {
         if (display.ready)
             return;
@@ -273,6 +294,7 @@ void key(GLFWwindow* window, int code, int, int action, int) {
         case GLFW_KEY_MINUS:
         case GLFW_KEY_KP_SUBTRACT: app.display.adjustRate(false); break;
         case GLFW_KEY_B: app.seek(0, true); break;
+        case GLFW_KEY_C: app.compareContact(); break;
         case GLFW_KEY_V: app.display.paths = !app.display.paths; break;
         case GLFW_KEY_F: app.display.follow = !app.display.follow; break;
         case GLFW_KEY_LEFT: app.seek(app.trial.tick - 1); break;
@@ -353,7 +375,9 @@ void run(GLFWwindow* window, App& app) {
                 a.statistics(command);
                 return;
             }
-            if (adjustLaunchSpeed(a.display, x, y, false)) {
+            if (contactButtonHit(a.display, x, y)) {
+                a.compareContact();
+            } else if (adjustLaunchSpeed(a.display, x, y, false)) {
                 a.sliding = true;
             } else if (auto t = scrubTick(a.display, a.recording.end(), x, y, false)) {
                 a.scrubbing = true;
@@ -426,7 +450,8 @@ bool smokeTest(GLFWwindow* window, App& app) {
             app.statistics(statsClick(d,425.0/640,332.0/400));
             if (d.showStats || !d.follow || !d.telemetry || d.selected != failed.die ||
                 d.seed != failed.seed || d.hz != d.stats.config.hz ||
-                d.launchSpeed != d.stats.config.launchSpeed) return false;
+                d.launchSpeed != d.stats.config.launchSpeed ||
+                app.tray.cornerModulus != d.stats.config.tray.cornerModulus) return false;
             while (!d.paused && app.trial.tick < batchSeconds*d.hz) app.step();
             std::cout << "Seed " << d.seed << " die " << d.selected+1 << " at tick "
                       << app.trial.tick << " face code " << app.trial.face(d.selected) << '\n';
@@ -523,6 +548,18 @@ bool smokeTest(GLFWwindow* window, App& app) {
     press(GLFW_KEY_B);
     if (d.hz != recordedHz || app.trial.bodies[0].momentum != launch)
         return false;
+    const double original = app.tray.cornerModulus;
+    if (!contactButtonHit(d, 440.0/640, 358.0/400) || contactButtonHit(d, 440.0/640, 343.0/400))
+        return false;
+    press(GLFW_KEY_C);
+    if ((app.cube.radius > 0) != (app.tray.cornerModulus != original) ||
+        app.trial.bodies[0].momentum != launch || app.recording.settings().tray.cornerModulus != app.tray.cornerModulus ||
+        d.hz != recordedHz || d.nextHz != 1000 || d.launchSpeed != 1 || d.seed != 5600)
+        return false;
+    draw();
+    press(GLFW_KEY_C);
+    if (app.tray.cornerModulus != original || app.trial.bodies[0].momentum != launch)
+        return false;
     press(GLFW_KEY_SPACE);
     if (d.hz != 1000)
         return false;
@@ -590,6 +627,8 @@ int main(int argc, char** argv) {
         }
         if (arg == "--radius-mm" && i + 1 < argc && parseRadius(argv[++i], app.cube))
             continue;
+        if (arg == "--corner-mpa" && i + 1 < argc && parseCornerModulus(argv[++i], app.tray))
+            continue;
         if (arg == "--speed" && i + 1 < argc && parseSpeed(argv[++i], app.display.launchSpeed))
             continue;
         if (arg == "--seed" && i + 1 < argc) {
@@ -610,7 +649,7 @@ int main(int argc, char** argv) {
                 continue;
         }
         std::cerr << "Usage: dice_sim [--dice 1..8] [--hz 500..20000] [--radius-mm 0..4] "
-                     "[--speed 1..10] [--seed uint32] [--stats-csv file] [--smoke-test]\n";
+                     "[--speed 1..10] [--corner-mpa 0..100000] [--seed uint32] [--stats-csv file] [--smoke-test]\n";
         return 2;
     }
     if (statsFile) {

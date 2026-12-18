@@ -19,7 +19,8 @@ void check(bool valid, const char* message) {
 
 void identical(const Trial& a, const Trial& b, int count) {
     check(a.tick == b.tick && a.total == b.total && a.impactSteps == b.impactSteps &&
-          a.pairSteps == b.pairSteps && a.peakImpulse == b.peakImpulse, "trial counters differ");
+          a.pairSteps == b.pairSteps && a.peakImpulse == b.peakImpulse &&
+          a.twistTorque == b.twistTorque, "trial counters or torque differ");
     check(a.impact.a == b.impact.a && a.impact.b == b.impact.b &&
           a.impact.impulse == b.impact.impulse && a.impact.approach == b.impact.approach &&
           a.impact.normal == b.impact.normal && a.impact.point == b.impact.point,
@@ -121,16 +122,21 @@ void energy() {
     check(mechanicalEnergy(resting, config) == 0, "rest energy reference");
 }
 
-void rollingCorner() {
-    // Die 3 at 10 s in the original 8-die 20 kHz replay of seed 2885315842
-    // at 2.7x. Isolate it so every rate starts from the same rolling contact.
-    const State start{
+// Die 3 at 10 s in the original 8-die 20 kHz replay of seed 2885315842
+// at 2.7x. Isolate it so every rate starts from the same rolling contact.
+State spinningDie() {
+    return {
         {{0.12823463927507811, 0.011581740945449935, 0.059256141857469045},
          {0.2922508733295211, 0.23081637775913827, -0.03383190635129274, 0.92745276370762975}},
         {-0.00017290636301396499, -9.6147974571782575e-06, 0.00015908425113289707},
         {1.0156679317242494e-05, -2.9792101341521877e-05, 9.2385603894984028e-06}};
+}
+
+void rollingCorner() {
+    const State start = spinningDie();
     Experiment config;
     config.count = 1;
+    config.tray.cornerModulus = 0; // conservative point-contact reference
     const auto& cube = config.cube;
     const double h = cube.coreHalf();
     auto arm = [&](const State& s) {
@@ -174,6 +180,37 @@ void rollingCorner() {
           lifting.angularMomentum == cube.inertia() * w, "corner pulled back onto floor");
 }
 
+void twistConvergence() {
+    Experiment config;
+    config.count = 1;
+    const Cube& cube = config.cube;
+    const double h = cube.coreHalf();
+    auto energyAfterSecond = [&](int hz) {
+        State s = spinningDie();
+        double energy = mechanicalEnergy(s, config);
+        for (int tick = 0; tick < hz; ++tick) {
+            const auto report = advance(std::span(&s, 1), cube, config.tray, 1.0 / hz);
+            const Vec arm = s.pose.orientation * Vec(-h, h, h) - Vec(0, cube.radius, 0);
+            const Vec slip = s.momentum / cube.mass + glm::cross(s.angularMomentum / cube.inertia(), arm);
+            check(report.supported[0] && std::abs(s.pose.center.y + arm.y) < 1e-10 &&
+                  glm::length(slip) < 1e-8, "twisting corner lost contact or slipped");
+            const double next = mechanicalEnergy(s, config);
+            check(next < energy && report.twistImpulse[0] * s.angularMomentum.y < 0,
+                  "twisting contact failed to dissipate energy");
+            energy = next;
+        }
+        return energy;
+    };
+    const double reference = energyAfterSecond(80000);
+    double prior = 1e-7;
+    for (int hz : {5000, 10000, 20000}) {
+        const double error = std::abs(energyAfterSecond(hz) - reference);
+        std::cout << hz << " Hz dissipative energy error (J): " << error << '\n';
+        check(error < 0.4 * prior, "twisting contact did not converge");
+        prior = error;
+    }
+}
+
 void savedFailures() {
     const std::string header = "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,"
         "peak_normal_impulse_Ns,total,die_1,die_2,radius_mm,launch_speed\r\n";
@@ -186,6 +223,7 @@ void savedFailures() {
     const auto& failed = saved.failures;
     check(saved.stats.finished == 4 && saved.stats.complete == 1 && saved.stats.meanSum() == 8 &&
           saved.stats.config.launchSpeed == 2.7 && saved.stats.config.hz == 20000 &&
+          saved.stats.config.tray.cornerModulus == 0 &&
           failed.tilted.size() == 2 && failed.timeouts.size() == 1 &&
           failed.tilted[0].seed == 0 && failed.tilted[0].die == 1 &&
           failed.tilted[1].seed == 5 && failed.tilted[1].die == 0 &&
@@ -197,6 +235,14 @@ void savedFailures() {
         bool rejected = false;
         try { readStatsCsv(bad); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "invalid saved throw accepted");
+    }
+    const auto newHeader = header.substr(0, header.size()-2) + ",corner_mpa\n";
+    for (const auto* value : {"", "-1", "nan", "100001", "0", "50"}) {
+        std::istringstream bad(newHeader + "1,2,2000,complete,5,0,0,0,8,2,6,1.5,1,10\n"
+            "2,2,2000,complete,5,0,0,0,8,2,6,1.5,1," + value);
+        bool rejected = false;
+        try { readStatsCsv(bad); } catch (const std::runtime_error&) { rejected = true; }
+        check(rejected, "invalid or mixed contact settings accepted");
     }
 }
 
@@ -218,6 +264,7 @@ void statistics() {
     Experiment config;
     config.hz = 500;
     config.launchSpeed = 2.5;
+    config.tray.cornerModulus = 37e6;
     Batch batch(config, 5600, 12, 3);
     batch.wait();
     const auto done = batch.snapshot();
@@ -233,7 +280,8 @@ void statistics() {
     check(loaded.stats.faces == done.faces && loaded.stats.sums == done.sums &&
           failed.tilted.size() == done.tilted && failed.timeouts.size() == done.timeouts(),
           "batch replay list or CSV round trip");
-    check(csv.str().contains("radius_mm,launch_speed") && csv.str().contains(",1.5,2.5\n"),
+    check(csv.str().contains("radius_mm,launch_speed,corner_mpa") && csv.str().contains(",1.5,2.5,37\n") &&
+          loaded.stats.config.tray.cornerModulus == config.tray.cornerModulus,
           "missing CSV launch settings");
     auto exportPath = std::filesystem::path(u8"rzuty-kość-");
     exportPath += std::to_string(std::random_device{}()) + ".csv";
@@ -262,6 +310,7 @@ int main() {
     try {
         energy();
         rollingCorner();
+        twistConvergence();
         savedFailures();
         statistics();
         launchSpeed();

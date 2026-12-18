@@ -106,7 +106,7 @@ void Batch::writeCsv(std::ostream& out) {
     const auto& config = stats.config;
     out << "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,peak_normal_impulse_Ns,total";
     for (int i = 1; i <= config.count; ++i) out << ",die_" << i;
-    out << ",radius_mm,launch_speed\n" << std::setprecision(17);
+    out << ",radius_mm,launch_speed,corner_mpa\n" << std::setprecision(17);
     for (unsigned i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         if (!row.ticks) continue; // unfinished at cancellation
@@ -119,7 +119,8 @@ void Batch::writeCsv(std::ostream& out) {
             if (row.faces[j] > 0) out << row.faces[j];
             if (row.faces[j] < 0) out << 'X';
         }
-        out << ',' << config.cube.radius * 1000 << ',' << config.launchSpeed << '\n';
+        out << ',' << config.cube.radius * 1000 << ',' << config.launchSpeed << ','
+            << config.tray.cornerModulus / 1e6 << '\n';
     }
 }
 

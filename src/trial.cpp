@@ -34,6 +34,7 @@ void Trial::step(const Experiment& config) {
     int sum = 0;
     bool complete = true;
     for (int i = 0; i < config.count; ++i) {
+        twistTorque[i] = report.twistImpulse[i] * config.hz;
         observers[i].observe(bodies[i], config.cube, config.dt(), report.supported[i]);
         sum += face(i);
         complete &= face(i) > 0;

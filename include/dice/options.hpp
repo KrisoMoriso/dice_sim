@@ -7,6 +7,17 @@
 
 namespace dice {
 
+// Whole MPa. Zero is the point-contact reference used by older experiments.
+inline bool parseCornerModulus(std::string_view text, Tray& tray) {
+    unsigned value = 0;
+    const auto end = text.data() + text.size();
+    const auto [ptr, error] = std::from_chars(text.data(), end, value);
+    if (error != std::errc{} || ptr != end || value > 100000)
+        return false;
+    tray.cornerModulus = value * 1e6;
+    return true;
+}
+
 inline bool parseSpeed(std::string_view text, double& speed) {
     double value = 0;
     const auto end = text.data() + text.size();
