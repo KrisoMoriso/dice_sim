@@ -156,7 +156,7 @@ void dieMesh(const Pose& pose, const Cube& cube, unsigned tint) {
 }
 
 // Five columns per glyph, low bit at the top. One batch for the whole HUD.
-constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ./-+%";
+constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ./-+%ms";
 constexpr unsigned char font[][5] = {
     {62,65,65,65,62},{0,66,127,64,0},{98,81,73,73,70},{34,65,73,73,54},
     {24,20,18,127,16},{39,69,69,69,57},{62,73,73,73,48},{1,113,9,5,3},
@@ -168,7 +168,7 @@ constexpr unsigned char font[][5] = {
     {62,65,81,33,94},{127,9,25,41,70},{38,73,73,73,50},{1,1,127,1,1},
     {63,64,64,64,63},{31,32,64,32,31},{63,64,56,64,63},{99,20,8,20,99},
     {3,4,120,4,3},{97,81,73,69,67},{0,96,96,0,0},{96,16,8,4,3},{8,8,8,8,8},
-    {8,8,62,8,8},{67,35,16,76,98}
+    {8,8,62,8,8},{67,35,16,76,98},{124,4,120,4,120},{72,84,84,84,32}
 };
 
 void rect(int x, int y, int w, int h) {
@@ -197,6 +197,7 @@ int uiScale(const Display& d) {
 }
 
 constexpr int footer = 72;
+constexpr int inspectLeft = 90, peakLeft = 170, inspectWidth = 74;
 constexpr int speedStart = 332, speedMargin = 178;
 constexpr double speedRange = 9.0; // 1x through 10x
 constexpr int trackStart = 128;
@@ -399,11 +400,187 @@ void rateControl(const Display& d) {
     }
 }
 
-constexpr int statsWidth = 564, statsHeight = 316;
+constexpr int statsWidth = 564, statsHeight = 340;
 constexpr int sumLeft = 298, sumWidth = 244, sumBase = 249;
 constexpr std::array sizes{100u, 1000u, 10000u, 100000u};
 
-void statisticsPanel(const Display& d, int w, int h, const Cube& cube, const Tray& tray) {
+constexpr int plotLeft = 16, plotTop = 248, plotWidth = 532, plotHeight = 44;
+constexpr int poseLeft = 16, poseTop = 74, poseWidth = 200, poseHeight = 134;
+constexpr unsigned coral = 0xff836b, blue = 0x87ceff;
+
+struct ConvergenceCheck {
+    const char* name;
+    double ContactSample::*metric;
+};
+constexpr ConvergenceCheck checks[] = {
+    {"CORRECTION  m/s", &ContactSample::correction},
+    {"CLOSING  m/s", &ContactSample::closing},
+    {"COMPLEMENTARITY  J", &ContactSample::complementarity},
+    {"CONE EXCESS  N s", &ContactSample::coneExcess},
+    {"FRICTION ERROR  m/s", &ContactSample::frictionResidual}
+};
+constexpr int checkTop = 124, checkHeight = 14;
+
+void convergenceChecks(int x, int y, const Inspector& view) {
+    const auto& pass = view.currentPass();
+    char text[80];
+    label(x+232,y+112,"CLICK ROW TO JUMP",muted);
+    label(x+362,y+112,"SELECTED",blue);
+    label(x+434,y+112,"MAXIMUM",mint);
+    label(x+504,y+112,"CONTACT",muted);
+    for (int i = 0; i < int(std::size(checks)); ++i) {
+        const auto [name, metric] = checks[i];
+        const int worst = pass.worst(metric);
+        const double maximum = pass.samples[worst].*metric;
+        const int top = y + checkTop + i*checkHeight;
+        color(i%2 ? 0x102027 : 0x0b161c);
+        rect(x+224,top,324,checkHeight);
+        label(x+232,top+4,name,ivory);
+        std::snprintf(text,sizeof(text),"%.3E",pass.samples[view.contact].*metric);
+        label(x+362,top+4,text,blue);
+        std::snprintf(text,sizeof(text),"%.3E",maximum);
+        label(x+434,top+4,text,mint);
+        std::snprintf(text,sizeof(text),"C%d",worst+1);
+        label(x+504,top+4,maximum > 0 ? text : "-",maximum > 0 ? mint : muted);
+    }
+    const double previous = view.pass ? view.solve().passes[view.pass-1].kineticChange : 0;
+    std::snprintf(text,sizeof(text),"KINETIC CHANGE  J    PASS %+.4E",pass.kineticChange-previous);
+    label(x+232,y+201,text,ivory);
+    std::snprintf(text,sizeof(text),"SINCE CALL START %+.4E",pass.kineticChange);
+    label(x+358,y+215,text,ivory);
+}
+
+void convergencePlot(int x, int y, const Inspector& view) {
+    const auto& passes = view.solve().passes;
+    const auto& selected = view.currentPass();
+    // Keep the stopping line visible even for a single zero pass.
+    double peak = solverTolerance * 10;
+    for (const auto& pass : passes) peak = std::max(peak, pass.correction);
+    const double low = solverTolerance * 0.01;
+    auto row = [&](double value) {
+        return y + plotTop + plotHeight - 1 -
+            int((plotHeight-1) * std::log(std::max(value,low)/low) / std::log(peak/low));
+    };
+    char text[100];
+    label(x+plotLeft,y+234,"CORRECTION / MASS  m/s  LOG",muted);
+    std::snprintf(text,sizeof(text),"MAX C%d %.3E",selected.worst()+1,selected.correction);
+    label(x+192,y+234,text,mint);
+    std::snprintf(text,sizeof(text),"C%d %.3E",view.contact+1,selected.samples[view.contact].correction);
+    label(x+310,y+234,text,blue);
+    std::snprintf(text,sizeof(text),"STOP BELOW %.0E m/s",solverTolerance);
+    label(x+410,y+234,text,gold);
+    color(0x0b161c);
+    rect(x+plotLeft,y+plotTop,plotWidth,plotHeight);
+    color(gold);
+    rect(x+plotLeft,row(solverTolerance),plotWidth,1);
+    const int last = int(passes.size()) - 1;
+    auto column = [&](int pass) {
+        return x + plotLeft + (last ? (pass * (plotWidth-1) + last/2) / last : plotWidth/2);
+    };
+    auto curve = [&](unsigned tint, auto value) {
+        color(tint);
+        for (int i = 1; i <= last; ++i) {
+            const int from = column(i-1), to = column(i);
+            const int start = row(value(passes[i-1])), end = row(value(passes[i]));
+            int previous = start;
+            for (int col = from; col <= to; ++col) {
+                const int next = start + (end-start)*(col-from)/(to-from);
+                rect(col,std::min(previous,next),1,std::abs(next-previous)+1);
+                previous = next;
+            }
+        }
+        rect(column(view.pass)-2,row(value(selected))-2,5,5);
+    };
+    color(ivory,0.65);
+    rect(column(view.pass),y+plotTop,1,plotHeight);
+    curve(blue,[&](const SolverPass& pass) { return pass.samples[view.contact].correction; });
+    curve(mint,[](const SolverPass& pass) { return pass.correction; });
+}
+
+void contactDetails(int x, int y, const Inspector& view) {
+    char text[80];
+    const auto& c = view.solve().contacts[view.contact];
+    const auto& s = view.currentPass().samples[view.contact];
+    color(0x0e1a21);
+    rect(x+224,y+111,324,82);
+    auto metric = [&](int left, int top, const char* title, double value, const char* format) {
+        label(x+left,y+top,title,muted);
+        std::snprintf(text,sizeof(text),format,value);
+        label(x+left,y+top+14,text,ivory);
+    };
+    const double shear = glm::length(s.shear);
+    const double capacity = view.config.tray.friction*s.load;
+    metric(232,120,"NORMAL mN s",1000*s.load,"%.6f");
+    metric(342,120,"FRICTION mN s",1000*shear,"%.6f");
+    metric(452,120,"FRICTION USED",capacity > 0 ? 100*shear/capacity : 0,"%.2f%%");
+    metric(232,160,"TARGET m/s",c.target,"%.5E");
+    metric(342,160,"NORMAL m/s",s.normalSpeed,"%.5E");
+    metric(452,160,"SLIDE m/s",s.slipSpeed,"%.5E");
+    std::snprintf(text,sizeof(text),"NORMAL SPEED ERROR   %+.5E m/s",s.normalSpeed-c.target);
+    label(x+232,y+205,text,ivory);
+}
+
+void inspectorPanel(const Inspector& view, int x, int y, auto button) {
+    char text[100];
+    label(x+16,y+14,"SOLVER INSPECTOR",ivory,2);
+    button(476,11,72,"ESC BACK",false);
+    std::snprintf(text,sizeof(text),"%s   SEED %u   %d HZ",view.batch ? "BATCH" : "TRAY",
+                  unsigned(view.seed),view.config.hz);
+    label(x+220,y+10,text,muted);
+    std::snprintf(text,sizeof(text),"TICK %d   %.5f S",view.tick,view.tick*view.config.dt());
+    label(x+220,y+24,text,mint);
+    if (!view.loading() && view.expected && view.expected != view.actual) {
+        std::snprintf(text,sizeof(text),"REPLAY DIFFERS FROM SAVED MAX OF %d",view.expected);
+        label(x+16,y+319,text,gold);
+    } else if (!view.trace.calls.empty()) {
+        label(x+16,y+319,"UP/DOWN CALL   BRACKETS CONTACT   HOME/END",muted);
+    }
+    if (view.loading() || view.trace.calls.empty()) {
+        std::snprintf(text,sizeof(text),"REBUILDING THROW   %d / %d TICKS",view.scratch.tick,view.tick);
+        label(x+16,y+150,view.loading() ? text : "NO SOLVER PASSES AT THIS TICK",gold);
+        if (!view.batch)
+            label(x+16,y+168,"ESC BACK THEN J / K TO JUMP TO A RECORDED IMPACT",muted);
+        return;
+    }
+    const auto& call = view.solve();
+    const auto& c = call.contacts[view.contact];
+    auto selector = [&](int left, int right, const char* name, int index, int size, bool wrap) {
+        button(left,42,20,"-",false,size>1 && (wrap || index>0));
+        button(right-20,42,20,"+",false,size>1 && (wrap || index+1<size));
+        std::snprintf(text,sizeof(text),"%s %d/%d",name,index+1,size);
+        label(x+(left+right)/2-int(std::string_view(text).size())*3,y+49,text,ivory);
+    };
+    selector(16,164,"CALL",view.call,int(view.trace.calls.size()),true);
+    selector(180,356,"CONTACT",view.contact,int(call.contacts.size()),true);
+    selector(372,548,"PASS",view.pass,int(call.passes.size()),false);
+
+    label(x+16,y+215,"NORMAL",gold);
+    label(x+76,y+215,"IMPULSE",coral);
+    label(x+141,y+215,"CONE",blue);
+    char other[12] = "TRAY";
+    if (c.b >= 0) std::snprintf(other,sizeof(other),"D%d",c.b+1);
+    std::snprintf(text,sizeof(text),"D%d / %s   XYZ mm   %.3f   %.3f   %.3f",c.a+1,other,
+                  c.point.x*1000,c.point.y*1000,c.point.z*1000);
+    label(x+232,y+78,text,ivory);
+    const auto remaining = std::ranges::count_if(view.currentPass().samples, [](const ContactSample& s) {
+        return s.correction >= solverTolerance;
+    });
+    std::snprintf(text,sizeof(text),"%s  %d/%d",call.converged ? "CONVERGED" : "LIMIT REACHED",
+                  int(call.passes.size()),call.limit);
+    label(x+232,y+96,text,call.converged ? mint : gold);
+    std::snprintf(text,sizeof(text),"THIS PASS  %d AT OR ABOVE TOL",int(remaining));
+    label(x+374,y+96,text,remaining ? gold : mint);
+    if (view.checks) convergenceChecks(x,y,view);
+    else contactDetails(x,y,view);
+    convergencePlot(x,y,view);
+    label(x+16,y+302,"LEFT/RIGHT STEP PASS   CLICK GRAPH TO SEEK",muted);
+    button(280,304,68,"W WORST",false);
+    button(354,304,76,view.checks ? "D CONTACT" : "D CHECKS",false);
+    button(436,304,112,"B REPLAY TO TICK",true);
+}
+
+void statisticsPanel(const Display& d, int w, int h, const Cube& cube, const Tray& tray,
+                     const Trial& trial, const Recording& recording) {
     const auto& s = d.stats;
     const bool running = s.running();
     const int x = (w-statsWidth)/2, y = (h-statsHeight)/2;
@@ -421,6 +598,10 @@ void statisticsPanel(const Display& d, int w, int h, const Cube& cube, const Tra
     rect(x,y,statsWidth,statsHeight);
     color(mint);
     rect(x,y,statsWidth,2);
+    if (d.inspector) {
+        inspectorPanel(*d.inspector,x,y,button);
+        return;
+    }
     label(x+16,y+14,"THROW STATISTICS",ivory,2);
     button(476,11,72,"ESC CLOSE",false);
     std::snprintf(text,sizeof(text),"NEXT  %dD6  %d HZ  %.1fX  %.2G MM",d.count,d.nextHz,
@@ -555,6 +736,90 @@ void statisticsPanel(const Display& d, int w, int h, const Cube& cube, const Tra
     }
     if (!d.fromCsv)
         button(450,d.cases().empty()?286:280,98,"SAVE CSV",false,!running && s.finished);
+    label(x+16,y+325,"SOLVER INSPECTOR",mint);
+    std::snprintf(text,sizeof(text),"I BATCH MAX %d",s.solverPeak.iterations);
+    button(124,318,132,s.solverPeak.tick ? text : d.fromCsv ? "NO MAX IN CSV" : "I BATCH MAX -",
+           false,s.solverPeak.tick>0);
+    const int iterations = d.ready ? 0 : recording.solverPeak().iterations;
+    std::snprintf(text,sizeof(text),"R RECORDING MAX %d",iterations);
+    button(264,318,156,iterations ? text : "R RECORDING MAX -",false,iterations>0);
+    std::snprintf(text,sizeof(text),"T TICK %d",trial.tick);
+    button(428,318,120,text,false,trial.tick>0);
+}
+
+// Orient the close-up across the normal so the cone remains legible even
+// for a contact viewed end-on by the tray camera.
+void contactView(const Inspector& view, const Display& d) {
+    const auto& call = view.solve();
+    const auto& c = call.contacts[view.contact];
+    const auto& sample = call.passes[view.pass].samples[view.contact];
+    const auto& cube = view.config.cube;
+    const int scale = uiScale(d);
+    const int left = (d.width/scale-statsWidth)/2 + poseLeft;
+    const int top = (d.height/scale-statsHeight)/2 + poseTop;
+    glViewport(left*scale,d.height-(top+poseHeight)*scale,poseWidth*scale,poseHeight*scale);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(left*scale,d.height-(top+poseHeight)*scale,poseWidth*scale,poseHeight*scale);
+    glClearColor(0.035f,0.07f,0.09f,1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    const Vec n = c.normal, p = c.point;
+    const Vec u = glm::normalize(glm::cross(n,std::abs(n.y)<0.9 ? Vec(0,1,0) : Vec(1,0,0)));
+    const Vec v = glm::cross(n,u);
+    const double height = 1.55*cube.side, width = height*poseWidth/poseHeight;
+    const auto camera = glm::lookAt(p+cube.side*(4.0*v+1.6*u+0.9*n),p,n);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(-width,width,-height,height,0,1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadMatrixd(glm::value_ptr(camera));
+    if (c.b < 0) {
+        color(0x20665f);
+        quad(p-width*u-height*v,p+width*u-height*v,p+width*u+height*v,p-width*u+height*v);
+    } else {
+        dieMesh(call.poses[c.b],cube,colors[c.b]);
+    }
+    dieMesh(call.poses[c.a],cube,colors[c.a]);
+    glDisable(GL_DEPTH_TEST);
+    const double length = cube.side*1.25;
+    const double radius = length*view.config.tray.friction;
+    auto rim = [&](int i) {
+        return p+length*n+radius*(std::cos(i*tau/32)*u+std::sin(i*tau/32)*v);
+    };
+    color(blue);
+    glBegin(GL_LINE_LOOP);
+    for (int i=0; i<32; ++i) vertex(rim(i));
+    glEnd();
+    glBegin(GL_LINES);
+    for (int i=0; i<32; i+=4) { vertex(p); vertex(rim(i)); }
+    glEnd();
+    auto arrow = [&](Vec delta, unsigned tint) {
+        const Vec tip = p+delta;
+        const Vec wing = 0.055*glm::length(delta)*u;
+        // Outline both arrows against light faces and matching die colors.
+        for (bool outline : {true,false}) {
+            glLineWidth(outline ? 4 : 2);
+            color(outline ? 0x0b161c : tint);
+            glBegin(GL_LINES);
+            vertex(p); vertex(tip);
+            vertex(tip); vertex(tip-0.12*delta+wing);
+            vertex(tip); vertex(tip-0.12*delta-wing);
+            glEnd();
+        }
+    };
+    double peak = 0;
+    for (const auto& pass : call.passes)
+        peak = std::max(peak,pass.samples[view.contact].load);
+    arrow(length*n,gold);
+    if (peak > 0) arrow((sample.load*n+sample.shear)*(cube.side/peak),coral);
+    glLineWidth(1);
+    glPointSize(5);
+    color(ivory);
+    glBegin(GL_POINTS);
+    vertex(p);
+    glEnd();
+    glDisable(GL_SCISSOR_TEST);
+    glViewport(0,0,d.width,d.height);
 }
 
 void overlay(const Display& d, const Cube& cube, const Tray& tray,
@@ -605,7 +870,19 @@ void overlay(const Display& d, const Cube& cube, const Tray& tray,
         label(354, 14, line, gold);
     }
     label(14, h-18, "SPACE THROW", gold);
-    label(93, h-18, "1-8 DICE  P PAUSE  S SLOW", ivory);
+    if (d.ready) {
+        label(93, h-18, "1-8 DICE  P PAUSE  S SLOW", ivory);
+    } else {
+        const int peak = recording.solverPeak().iterations;
+        auto inspectButton = [&](int left, std::string_view text, bool enabled) {
+            color(enabled ? 0x254942 : 0x1b2b31);
+            rect(left,h-24,inspectWidth,19);
+            label(left+inspectWidth/2-int(text.size())*3,h-18,text,enabled ? mint : muted);
+        };
+        inspectButton(inspectLeft,"I INSPECT",trial.tick > 0);
+        std::snprintf(line,sizeof(line),"X MAX %d",peak);
+        inspectButton(peakLeft,peak ? line : "X MAX -",peak > 0);
+    }
     std::snprintf(line, sizeof(line), "SPEED %.1fX", d.launchSpeed);
     label(255, h-18, line, mint);
     const int length = w - speedMargin - speedStart;
@@ -625,9 +902,11 @@ void overlay(const Display& d, const Cube& cube, const Tray& tray,
     if (d.telemetry)
         telemetry(d, w, h, cube, tray, trial, recording);
     timeline(d, w, h, trial, recording, cube, tray);
-    if (d.showStats)
-        statisticsPanel(d, w, h, cube, tray);
+    if (d.panelOpen())
+        statisticsPanel(d, w, h, cube, tray, trial, recording);
     glEnd();
+    if (d.inspector && !d.inspector->trace.calls.empty())
+        contactView(*d.inspector,d);
 }
 } // namespace
 
@@ -635,11 +914,48 @@ StatsAction statsClick(Display& d, double x, double y) {
     const int w = d.width / uiScale(d), h = d.height / uiScale(d);
     x *= w;
     y *= h;
-    if (!d.showStats)
-        return x >= w-164 && x < w-105 && y >= h-24 && y < h-5
-            ? StatsAction::toggle : StatsAction::none;
+    if (!d.panelOpen()) {
+        if (y < h-24 || y >= h-5) return StatsAction::none;
+        if (x >= w-164 && x < w-105) return StatsAction::toggle;
+        if (!d.ready && x >= inspectLeft && x < inspectLeft+inspectWidth) return StatsAction::currentTick;
+        if (!d.ready && x >= peakLeft && x < peakLeft+inspectWidth) return StatsAction::recordingMax;
+        return StatsAction::none;
+    }
     x -= (w-statsWidth)/2;
     y -= (h-statsHeight)/2;
+    if (d.inspector) {
+        auto& view = *d.inspector;
+        if (x >= 476 && x < 548 && y >= 11 && y < 31) return StatsAction::back;
+        if (view.trace.calls.empty()) return StatsAction::none;
+        if (y >= 42 && y < 62) {
+            if (x >= 16 && x < 36) return StatsAction::prevCall;
+            if (x >= 144 && x < 164) return StatsAction::nextCall;
+            if (x >= 180 && x < 200) return StatsAction::prevContact;
+            if (x >= 336 && x < 356) return StatsAction::nextContact;
+            if (x >= 372 && x < 392) return StatsAction::previous;
+            if (x >= 528 && x < 548) return StatsAction::next;
+        }
+        if (x >= plotLeft && x < plotLeft+plotWidth && y >= plotTop && y < plotTop+plotHeight) {
+            const int last = int(view.solve().passes.size()) - 1;
+            view.pass = int(std::round(std::floor(x-plotLeft)*last/(plotWidth-1)));
+        }
+        if (view.checks && x >= 224 && x < 548 && y >= checkTop && y < checkTop + checkHeight*std::size(checks)) {
+            const auto metric = checks[int(y-checkTop)/checkHeight].metric;
+            const int worst = view.currentPass().worst(metric);
+            if (view.currentPass().samples[worst].*metric > 0) view.contact = worst;
+        }
+        if (y >= 304 && y < 324) {
+            if (x >= 280 && x < 348) return StatsAction::worstContact;
+            if (x >= 354 && x < 430) return StatsAction::toggleChecks;
+            if (x >= 436 && x < 548) return StatsAction::replay;
+        }
+        return StatsAction::none;
+    }
+    if (y >= 318 && y < 338) {
+        if (x >= 124 && x < 256) return StatsAction::batchMax;
+        if (x >= 264 && x < 420) return StatsAction::recordingMax;
+        if (x >= 428 && x < 548) return StatsAction::currentTick;
+    }
     if (x >= 476 && x < 548 && y >= 11 && y < 31)
         return StatsAction::toggle;
     if (y >= 42 && y < 62) {

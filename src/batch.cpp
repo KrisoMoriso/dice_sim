@@ -64,6 +64,9 @@ bool parse(int argc, char** argv, Options& options) {
 }
 
 void summarize(const Statistics& stats) {
+    if (stats.solverPeak.iterations)
+        std::cout << "Max solver iterations " << stats.solverPeak.iterations
+                  << "   Seed " << stats.peakSeed << "   Tick " << stats.solverPeak.tick << '\n';
     std::cout << "Complete " << stats.complete << "   Tilted " << stats.tilted
               << "   Timeout " << stats.timeouts() << '\n';
     if (!stats.complete) return;

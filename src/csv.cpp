@@ -40,7 +40,11 @@ SavedStats readStatsCsv(std::istream& input) {
     std::string line;
     requireCsv(bool(std::getline(input, line)));
     if (line.ends_with('\r')) line.pop_back();
+    constexpr std::string_view peakFields = ",max_iterations,max_iterations_tick";
+    const bool hasPeak = line.ends_with(peakFields);
+    if (hasPeak) line.resize(line.size() - peakFields.size());
     const bool hasModulus = line.ends_with(",corner_mpa");
+    requireCsv(!hasPeak || hasModulus);
     const auto suffix = hasModulus ? ",radius_mm,launch_speed,corner_mpa" : ",radius_mm,launch_speed";
     std::string header = "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,peak_normal_impulse_Ns,total";
     int count = 0;
@@ -98,7 +102,15 @@ SavedStats readStatsCsv(std::istream& input) {
         requireCsv(parseSpeed(hasModulus ? take() : rest, config.launchSpeed));
         config.tray.cornerModulus = 0;
         if (hasModulus)
-            requireCsv(parseCornerModulus(rest, config.tray));
+            requireCsv(parseCornerModulus(hasPeak ? take() : rest, config.tray));
+        if (hasPeak) {
+            const int iterations = number(take());
+            const int tick = number(rest);
+            requireCsv((iterations == 0 && tick == 0) ||
+                       (iterations > 0 && iterations <= (count == 1 ? trayIterationLimit : coupledIterationLimit)
+                        && tick > 0 && tick <= row.ticks));
+            row.solverPeak = {iterations, tick};
+        }
         if (!s.finished) {
             s.seed = seed;
             s.config = config;
@@ -106,7 +118,7 @@ SavedStats readStatsCsv(std::istream& input) {
         requireCsv(hz == s.config.hz && config.cube.radius == s.config.cube.radius &&
                    config.launchSpeed == s.config.launchSpeed &&
                    config.tray.cornerModulus == s.config.tray.cornerModulus);
-        s.add(row);
+        s.add(seed, row);
         result.failures.add(seed, row, count);
     }
     requireCsv(input.eof() && !input.bad() && s.finished);

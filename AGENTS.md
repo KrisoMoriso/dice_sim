@@ -2,11 +2,11 @@
 
 Start with [the README](README.md), especially [Structure](README.md#structure), [Validation](README.md#validation) and [Limits and next steps](README.md#limits-and-next-steps). It contains the current model, commands, regression seeds and remaining work. Check the actual branch and files before relying on historical results.
 
-## Next implementation
+## Solver Inspector
 
-Build the [Solver Inspector](README.md#solver-inspector) before material calibration. The diagnostic trace used for seed 309141831 was temporary. No tracing API is installed.
+The [Solver Inspector](README.md#solver-inspector) opens from the tray with I or X and from Stats. `Recording::inspect` collects a `SolverTrace` for one tick. Press D for convergence checks and W for the largest correction. In `replay_tests`, seed 309141831 at tick 3682 covers two calls and seed 3719865978 at tick 6801 covers a coupled solve at the limit.
 
-Restore a scratch trial with `Recording::seek` at the tick before the selected impact. Replay one tick with the recorded settings and collect per-contact passes from `Solver::solve` in `src/physics.cpp`. Distinguish multiple solver calls within a tick. Keep tracing opt-in and avoid storing iteration histories during normal playback or batch runs. Verify that traced and untraced steps produce identical states and impact reports, and that inspection preserves the live trial and timeline.
+Keep tracing opt-in and avoid storing iteration histories during normal playback or batch runs. Keep single-call maxima deterministic across workers. Verify that traced and untraced steps produce identical states and impact reports, and that inspection preserves the live trial and timeline.
 
 ## Git workflow
 

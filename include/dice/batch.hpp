@@ -17,6 +17,7 @@ struct ThrowResult {
     int total = 0, ticks = 0, impacts = 0, pairSteps = 0;
     double peak = 0;
     bool tilted = false;
+    SolverPeak solverPeak;
 };
 
 struct FailedThrow {
@@ -38,12 +39,14 @@ struct Statistics {
     std::uint64_t totalTicks = 0, totalSum = 0;
     double seconds = 0;
     bool cancelled = false;
+    SolverPeak solverPeak;
+    std::uint32_t peakSeed = 0;
 
     bool running() const { return !cancelled && finished < requested; }
     unsigned timeouts() const { return finished - complete - tilted; }
     double meanSum() const { return complete ? double(totalSum) / complete : 0; }
     double meanTime() const { return complete ? double(totalTicks) / complete / config.hz : 0; }
-    void add(const ThrowResult& row);
+    void add(std::uint32_t rowSeed, const ThrowResult& row);
 };
 
 // Workers own independent trials. The UI only reads a locked copy of the

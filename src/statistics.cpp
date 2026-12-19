@@ -25,7 +25,14 @@ FailedThrows Batch::failures() {
     return result;
 }
 
-void Statistics::add(const ThrowResult& row) {
+void Statistics::add(std::uint32_t rowSeed, const ThrowResult& row) {
+    // Break ties in launch order, even across seed wrap and out-of-order workers.
+    if (row.solverPeak.iterations > solverPeak.iterations ||
+        (row.solverPeak.iterations && row.solverPeak.iterations == solverPeak.iterations &&
+         rowSeed - seed < peakSeed - seed)) {
+        solverPeak = row.solverPeak;
+        peakSeed = rowSeed;
+    }
     ++finished;
     if (!row.total) {
         tilted += row.tilted;
@@ -68,13 +75,14 @@ void Batch::run(std::stop_token stop) {
             trial.step(config);
         }
         auto& row = rows[index];
-        row = {{}, trial.total, trial.tick, trial.impactSteps, trial.pairSteps, trial.peakImpulse, false};
+        row = {{}, trial.total, trial.tick, trial.impactSteps, trial.pairSteps, trial.peakImpulse,
+               false, trial.solverPeak};
         for (int i = 0; i < config.count; ++i) {
             row.faces[i] = trial.face(i);
             row.tilted |= row.faces[i] < 0;
         }
         std::lock_guard lock(mutex);
-        stats.add(row);
+        stats.add(stats.seed + index, row);
         stats.seconds = std::chrono::duration<double>(Clock::now() - start).count();
     }
 }
@@ -106,7 +114,7 @@ void Batch::writeCsv(std::ostream& out) {
     const auto& config = stats.config;
     out << "seed,dice,hz,status,ticks,impact_steps,pair_contact_steps,peak_normal_impulse_Ns,total";
     for (int i = 1; i <= config.count; ++i) out << ",die_" << i;
-    out << ",radius_mm,launch_speed,corner_mpa\n" << std::setprecision(17);
+    out << ",radius_mm,launch_speed,corner_mpa,max_iterations,max_iterations_tick\n" << std::setprecision(17);
     for (unsigned i = 0; i < rows.size(); ++i) {
         const auto& row = rows[i];
         if (!row.ticks) continue; // unfinished at cancellation
@@ -120,7 +128,8 @@ void Batch::writeCsv(std::ostream& out) {
             if (row.faces[j] < 0) out << 'X';
         }
         out << ',' << config.cube.radius * 1000 << ',' << config.launchSpeed << ','
-            << config.tray.cornerModulus / 1e6 << '\n';
+            << config.tray.cornerModulus / 1e6 << ',' << row.solverPeak.iterations << ','
+            << row.solverPeak.tick << '\n';
     }
 }
 

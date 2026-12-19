@@ -23,10 +23,12 @@ int Trial::face(int i) const {
     return observers[i].value().value_or(observers[i].tilted() ? -1 : 0);
 }
 
-void Trial::step(const Experiment& config) {
+void Trial::step(const Experiment& config, SolverObserver* observer) {
     const auto report = advance(std::span(bodies).first(config.count), config.cube,
-                                config.tray, config.dt());
+                                config.tray, config.dt(), observer);
     ++tick;
+    if (report.maxIterations > solverPeak.iterations)
+        solverPeak = {report.maxIterations, tick};
     impact = report.strongest;
     impactSteps += impact.impulse > 0;
     pairSteps += report.diceContact;
@@ -59,6 +61,7 @@ void Recording::start(const Experiment& settings, std::uint32_t seed, Trial& tri
     events.reserve(seconds * config.hz);
     samples.push_back(trial);
     last = 0;
+    peak = {};
 }
 
 void Recording::append(const Trial& trial) {
@@ -71,6 +74,7 @@ void Recording::append(const Trial& trial) {
     if (trial.impact.impulse > 0)
         events.push_back({trial.tick, trial.impact});
     last = trial.tick;
+    peak = trial.solverPeak;
 }
 
 void Recording::seek(Trial& trial, int tick) const {
@@ -80,6 +84,45 @@ void Recording::seek(Trial& trial, int tick) const {
     trial = samples[tick / stride];
     while (trial.tick < tick)
         trial.step(config);
+}
+
+int SolverPass::worst(double ContactSample::*metric) const {
+    return int(std::ranges::max_element(samples, {}, metric) - samples.begin());
+}
+
+void SolverTrace::beginSolve(std::span<const State> bodies, int contacts, int limit) {
+    auto& call = calls.emplace_back();
+    call.limit = limit;
+    call.contacts.reserve(contacts);
+    for (std::size_t i = 0; i < bodies.size(); ++i)
+        call.poses[i] = bodies[i].pose;
+}
+
+void SolverTrace::contact(const SolverContact& geometry) {
+    calls.back().contacts.push_back(geometry);
+}
+
+void SolverTrace::beginPass(double correction, bool converged, double kineticChange) {
+    auto& call = calls.back();
+    call.converged = converged;
+    auto& pass = call.passes.emplace_back();
+    pass.correction = correction;
+    pass.kineticChange = kineticChange;
+    pass.samples.reserve(call.contacts.size());
+}
+
+void SolverTrace::sample(const ContactSample& value) {
+    calls.back().passes.back().samples.push_back(value);
+}
+
+SolverTrace Recording::inspect(int tick) const {
+    SolverTrace trace;
+    if (tick > 0 && tick <= last) {
+        Trial scratch;
+        seek(scratch, tick - 1);
+        scratch.step(config, &trace);
+    }
+    return trace;
 }
 
 int Recording::adjacent(int tick, bool forward) const {

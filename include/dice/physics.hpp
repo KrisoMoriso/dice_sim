@@ -75,8 +75,41 @@ struct StepReport {
     bool diceContact = false;     // pair impulse at any point in the step
     bool sweepLimitReached = false; // remaining time used a discrete step
     Impact strongest;
+    int maxIterations = 0; // largest single solve, including sustained contact
 };
-StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, double dt);
+
+inline constexpr int trayIterationLimit = 64, coupledIterationLimit = 480;
+inline constexpr double solverTolerance = 1e-9; // impulse correction / mass, m/s
+
+struct SolverContact {
+    int a, b; // -1 for the tray
+    Vec point, normal;
+    double target;
+};
+
+struct ContactSample {
+    double load;
+    Vec shear;
+    double normalSpeed, slipSpeed;
+    double correction;       // impulse change during the pass / mass, m/s
+    double closing;          // positive shortfall from target normal speed, m/s
+    double complementarity;  // |load * (normal speed - target)|, J
+    double coneExcess;       // shear outside the Coulomb disk, N s
+    double frictionResidual; // projected shear change at final slip / mass, m/s
+};
+
+// Optional read-only sink. A solve emits contact geometry once, then one
+// sample per contact in the same order after each complete pass.
+struct SolverObserver {
+    virtual ~SolverObserver() = default;
+    virtual void beginSolve(std::span<const State> bodies, int contacts, int limit) = 0;
+    virtual void contact(const SolverContact&) = 0;
+    virtual void beginPass(double correction, bool converged, double kineticChange) = 0;
+    virtual void sample(const ContactSample&) = 0;
+};
+
+StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, double dt,
+                   SolverObserver* observer = nullptr);
 void advance(State& body, const Cube& cube, const Tray& tray, double dt);
 
 // Read-only observer. Reporting a result never changes the motion.

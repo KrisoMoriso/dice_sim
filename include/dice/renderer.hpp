@@ -11,6 +11,24 @@ struct Camera {
     double zoom = 1.0;
 };
 
+struct Inspector {
+    Experiment config;
+    std::uint32_t seed = 0;
+    int tick = 0, expected = 0, actual = 0;
+    bool batch = false;
+    // A batch stores only the peak location. Rebuild that throw incrementally.
+    Recording recording;
+    Trial scratch;
+    bool loading() const { return batch && scratch.tick < tick; }
+    SolverTrace trace;
+    int call = 0, contact = 0, pass = 0;
+    bool checks = false;
+    const SolverCall& solve() const { return trace.calls[call]; }
+    const SolverPass& currentPass() const { return solve().passes[pass]; }
+    void inspect(const Recording& source);
+    void selectCall(int index);
+};
+
 struct Display {
     int width = 0;
     int height = 0;
@@ -31,6 +49,8 @@ struct Display {
     double updatesPerSecond = 0;
     double microsPerStep = 0;
     bool showStats = false;
+    std::optional<Inspector> inspector;
+    bool panelOpen() const { return showStats || inspector.has_value(); }
     unsigned throws = 1000;
     Statistics stats;
     FailedThrows failures;
@@ -47,7 +67,11 @@ struct Display {
     void adjustRate(bool increase);
 };
 
-enum class StatsAction { none, toggle, run, cancel, save, tilted, timeouts, previous, next, replay };
+enum class StatsAction {
+    none, toggle, run, cancel, save, tilted, timeouts, previous, next, replay,
+    batchMax, recordingMax, currentTick, back, prevCall, nextCall, prevContact, nextContact,
+    firstPass, lastPass, worstContact, toggleChecks
+};
 StatsAction statsClick(Display& display, double x, double y);
 int sumAt(const Display& display, double x, double y);
 

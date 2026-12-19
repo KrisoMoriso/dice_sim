@@ -14,6 +14,26 @@
 #include <random>
 #include <string_view>
 
+namespace dice {
+void Inspector::selectCall(int index) {
+    call = index;
+    pass = int(solve().passes.size()) - 1;
+    contact = currentPass().worst();
+}
+
+void Inspector::inspect(const Recording& source) {
+    trace = source.inspect(tick);
+    if (!trace.calls.empty()) {
+        const auto longest = std::ranges::max_element(trace.calls, {}, [](const SolverCall& c) {
+            return c.passes.size();
+        });
+        actual = int(longest->passes.size());
+        selectCall(int(longest - trace.calls.begin()));
+        checks = !solve().converged;
+    }
+}
+} // namespace dice
+
 namespace {
 using namespace dice;
 using Clock = std::chrono::steady_clock;
@@ -36,6 +56,7 @@ struct App {
     bool sliding = false;
     bool restartClock = false;
     bool saveRequested = false;
+    int replayStop = 0;
     int steps = 0;
     Clock::duration work{};
 
@@ -65,13 +86,81 @@ struct App {
             setFailures(batch->failures());
     }
 
+    void openInspector(StatsAction action) {
+        auto& d = display;
+        const bool fromBatch = action == StatsAction::batchMax;
+        const auto peak = fromBatch ? d.stats.solverPeak : recording.solverPeak();
+        const int tick = action == StatsAction::currentTick ? trial.tick : peak.tick;
+        if (!tick || (!fromBatch && d.ready)) return;
+        dragging = scrubbing = sliding = false;
+        auto& view = d.inspector.emplace();
+        view.batch = fromBatch;
+        view.tick = tick;
+        view.expected = action == StatsAction::currentTick ? 0 : peak.iterations;
+        view.config = fromBatch ? d.stats.config : recording.settings();
+        view.seed = fromBatch ? d.stats.peakSeed : d.seed;
+        if (fromBatch)
+            view.recording.start(view.config, view.seed, view.scratch);
+        else
+            view.inspect(recording);
+    }
+
+    void navigateInspector(StatsAction action) {
+        auto& d = display;
+        auto& view = *d.inspector;
+        if (action == StatsAction::back) {
+            d.inspector.reset();
+            restartClock = true;
+            return;
+        }
+        if (view.trace.calls.empty()) return;
+        const auto& solve = view.solve();
+        const int last = int(solve.passes.size()) - 1;
+        const int count = int(solve.contacts.size());
+        const int calls = int(view.trace.calls.size());
+        switch (action) {
+            case StatsAction::prevCall: view.selectCall((view.call + calls - 1) % calls); break;
+            case StatsAction::nextCall: view.selectCall((view.call + 1) % calls); break;
+            case StatsAction::prevContact: view.contact = (view.contact + count - 1) % count; break;
+            case StatsAction::nextContact: view.contact = (view.contact + 1) % count; break;
+            case StatsAction::worstContact: view.contact = view.currentPass().worst(); break;
+            case StatsAction::toggleChecks: view.checks = !view.checks; break;
+            case StatsAction::previous: view.pass = std::max(0, view.pass - 1); break;
+            case StatsAction::next: view.pass = std::min(last, view.pass + 1); break;
+            case StatsAction::firstPass: view.pass = 0; break;
+            case StatsAction::lastPass: view.pass = last; break;
+            case StatsAction::replay:
+                if (view.batch) {
+                    useExperiment(view.config);
+                    d.seed = view.seed;
+                    d.hz = view.config.hz;
+                    d.ready = d.replayingFailure = false;
+                    recording = std::move(view.recording);
+                }
+                d.selected = solve.contacts[view.contact].a;
+                d.follow = d.telemetry = true;
+                d.showStats = false;
+                seek(0, true);
+                replayStop = view.tick;
+                d.inspector.reset();
+                break;
+            default: break;
+        }
+    }
+
     void statistics(StatsAction action) {
         auto& d = display;
         if (action == StatsAction::toggle) {
+            d.inspector.reset();
             d.showStats = !d.showStats;
             dragging = scrubbing = sliding = false;
             d.hoverSum = 0;
             restartClock = true;
+        } else if (d.inspector) {
+            navigateInspector(action);
+        } else if (action == StatsAction::batchMax || action == StatsAction::recordingMax ||
+                   action == StatsAction::currentTick) {
+            openInspector(action);
         } else if (action == StatsAction::run && !d.stats.running()) {
             auto config = settings();
             config.hz = d.nextHz;
@@ -155,6 +244,7 @@ struct App {
     }
 
     void start(std::optional<std::uint32_t> seed = {}) {
+        replayStop = 0;
         display.replayingFailure = false;
         display.hz = display.nextHz;
         display.selected = std::min(display.selected, display.count - 1);
@@ -176,6 +266,7 @@ struct App {
     void seek(int tick, bool play = false) {
         if (display.ready)
             return;
+        replayStop = 0;
         recording.seek(trial, tick);
         display.paused = !play;
         synchronize();
@@ -194,6 +285,7 @@ struct App {
         auto config = recording.settings();
         config.tray = tray;
         recording.start(config, display.seed, trial);
+        replayStop = 0;
         display.replayingFailure = false;
         display.paused = scrubbing = false;
         synchronize();
@@ -213,9 +305,11 @@ struct App {
         work += Clock::now() - begin;
         ++steps;
         recording.append(trial);
-        // Hold the first complete result for inspection, preserving all momenta.
-        if ((!wasSettled && trial.total) || trial.tick == Recording::seconds * display.hz ||
-            (display.replayingFailure && trial.tick == batchSeconds * display.hz)) {
+        // An explicit replay target can be beyond the first complete result.
+        const bool atCutoff = display.replayingFailure && trial.tick == batchSeconds * display.hz;
+        const bool hold = replayStop ? trial.tick == replayStop : (!wasSettled && trial.total) || atCutoff;
+        if (hold || trial.tick == Recording::seconds * display.hz) {
+            replayStop = 0;
             display.paused = true;
             synchronize();
         }
@@ -224,7 +318,16 @@ struct App {
     void update(double elapsed, Clock::duration budget = Clock::duration::max()) {
         if (batch && display.stats.running())
             refreshBatch();
-        if (display.showStats)
+        if (display.inspector && display.inspector->loading()) {
+            auto& view = *display.inspector;
+            const auto begin = Clock::now();
+            do {
+                view.scratch.step(view.config);
+                view.recording.append(view.scratch);
+            } while (view.loading() && Clock::now() - begin < budget);
+            if (!view.loading()) view.inspect(view.recording);
+        }
+        if (display.panelOpen())
             return;
         if (restartClock) {
             restartClock = false;
@@ -267,11 +370,35 @@ void key(GLFWwindow* window, int code, int, int action, int) {
     if (action != GLFW_PRESS && !(action == GLFW_REPEAT && stepping))
         return;
     auto& app = appFor(window);
+    if (app.display.inspector && code != GLFW_KEY_M) {
+        switch (code) {
+            case GLFW_KEY_X:
+                if (!app.display.inspector->batch) app.openInspector(StatsAction::recordingMax);
+                break;
+            case GLFW_KEY_I:
+            case GLFW_KEY_ESCAPE: app.statistics(StatsAction::back); break;
+            case GLFW_KEY_UP: app.statistics(StatsAction::prevCall); break;
+            case GLFW_KEY_DOWN: app.statistics(StatsAction::nextCall); break;
+            case GLFW_KEY_LEFT_BRACKET: app.statistics(StatsAction::prevContact); break;
+            case GLFW_KEY_RIGHT_BRACKET: app.statistics(StatsAction::nextContact); break;
+            case GLFW_KEY_W: app.statistics(StatsAction::worstContact); break;
+            case GLFW_KEY_D: app.statistics(StatsAction::toggleChecks); break;
+            case GLFW_KEY_LEFT: app.statistics(StatsAction::previous); break;
+            case GLFW_KEY_RIGHT: app.statistics(StatsAction::next); break;
+            case GLFW_KEY_HOME: app.statistics(StatsAction::firstPass); break;
+            case GLFW_KEY_END: app.statistics(StatsAction::lastPass); break;
+            case GLFW_KEY_B: app.statistics(StatsAction::replay); break;
+        }
+        return;
+    }
     if (code == GLFW_KEY_M || (app.display.showStats && code == GLFW_KEY_ESCAPE)) {
         app.statistics(StatsAction::toggle);
         return;
     }
     if (app.display.showStats) {
+        if (code == GLFW_KEY_I) app.statistics(StatsAction::batchMax);
+        if (code == GLFW_KEY_R) app.statistics(StatsAction::recordingMax);
+        if (code == GLFW_KEY_T) app.statistics(StatsAction::currentTick);
         if (code == GLFW_KEY_ENTER || code == GLFW_KEY_KP_ENTER)
             app.statistics(StatsAction::run);
         if (code == GLFW_KEY_LEFT) app.statistics(StatsAction::previous);
@@ -288,6 +415,8 @@ void key(GLFWwindow* window, int code, int, int action, int) {
     }
     switch (code) {
         case GLFW_KEY_ESCAPE: glfwSetWindowShouldClose(window, GLFW_TRUE); break;
+        case GLFW_KEY_I: app.openInspector(StatsAction::currentTick); break;
+        case GLFW_KEY_X: app.openInspector(StatsAction::recordingMax); break;
         case GLFW_KEY_SPACE: app.start(app.engine()); break;
         case GLFW_KEY_EQUAL:
         case GLFW_KEY_KP_ADD: app.display.adjustRate(true); break;
@@ -331,6 +460,7 @@ void key(GLFWwindow* window, int code, int, int action, int) {
 
 void drag(GLFWwindow* window, double x, double y) {
     auto& app = appFor(window);
+    if (app.display.inspector) return;
     if (app.display.showStats) {
         int width, height;
         glfwGetWindowSize(window, &width, &height);
@@ -371,7 +501,7 @@ void run(GLFWwindow* window, App& app) {
                 return;
             const double x = a.mouseX / width, y = a.mouseY / height;
             const auto command = statsClick(a.display, x, y);
-            if (a.display.showStats || command != StatsAction::none) {
+            if (a.display.panelOpen() || command != StatsAction::none) {
                 a.statistics(command);
                 return;
             }
@@ -388,7 +518,7 @@ void run(GLFWwindow* window, App& app) {
         }
     });
     glfwSetScrollCallback(window, [](GLFWwindow* w, double, double delta) {
-        if (appFor(w).display.showStats) return;
+        if (appFor(w).display.panelOpen()) return;
         auto& c = appFor(w).camera;
         c.zoom = std::clamp(c.zoom * std::exp(0.12 * delta), 0.55, 5.0);
     });
@@ -431,11 +561,53 @@ bool smokeTest(GLFWwindow* window, App& app) {
     glfwSetWindowUserPointer(window, &app);
     auto press = [&](int k) { key(window, k, 0, GLFW_PRESS, 0); };
     auto& d = app.display;
+    auto checkDiagnostics = [&] {
+        auto& view = *d.inspector;
+        const auto& pass = view.currentPass();
+        if (view.contact != pass.worst() || view.checks == view.solve().converged) return false;
+        app.statistics(statsClick(d,54.5/640,300.0/400));
+        if (view.pass != 0) return false;
+        app.statistics(statsClick(d,585.25/640,300.0/400));
+        if (view.pass + 1 != int(view.solve().passes.size())) return false;
+        if (!view.checks) press(GLFW_KEY_D);
+        if (!view.checks) return false;
+        press(GLFW_KEY_RIGHT_BRACKET);
+        app.statistics(statsClick(d,520.0/640,175.0/400)); // closing speed row
+        const int closing = pass.worst(&ContactSample::closing);
+        if (pass.samples[closing].closing > 0 && view.contact != closing) return false;
+        app.draw(window);
+        press(GLFW_KEY_W);
+        if (view.contact != pass.worst()) return false;
+        app.statistics(statsClick(d,425.0/640,344.0/400)); // contact details
+        if (view.checks) return false;
+        press(GLFW_KEY_RIGHT_BRACKET);
+        app.statistics(statsClick(d,345.0/640,344.0/400)); // worst correction
+        return view.contact == pass.worst();
+    };
+    auto inspectBatch = [&] {
+        const auto peak = d.stats.solverPeak;
+        const int tick = app.trial.tick, end = app.recording.end();
+        app.statistics(statsClick(d,225.0/640,358.0/400));
+        if (!peak.tick) return !d.inspector;
+        if (!d.inspector || d.inspector->seed != d.stats.peakSeed) return false;
+        app.update(0, Clock::duration::zero());
+        app.draw(window);
+        app.update(0);
+        if (d.inspector->trace.calls.empty() || d.inspector->tick != peak.tick ||
+            int(d.inspector->solve().passes.size()) != peak.iterations) return false;
+        if (!checkDiagnostics()) return false;
+        app.draw(window);
+        std::cout << "Inspected " << peak.iterations << " passes at seed " << d.stats.peakSeed
+                  << ", tick " << peak.tick << '\n';
+        press(GLFW_KEY_ESCAPE);
+        return d.showStats && !d.inspector && app.trial.tick == tick && app.recording.end() == end;
+    };
     if (d.fromCsv) {
         glfwGetFramebufferSize(window, &d.width, &d.height);
         std::cout << d.stats.finished << " rows, " << d.failures.tilted.size() << " tilted, "
                   << d.failures.timeouts.size() << " timeouts\n";
         app.draw(window);
+        if (!inspectBatch()) return false;
         for (const int category : {GLFW_KEY_UP, GLFW_KEY_DOWN}) {
             if (category == GLFW_KEY_UP ? !d.stats.tilted : !d.stats.timeouts()) continue;
             press(category);
@@ -447,7 +619,7 @@ bool smokeTest(GLFWwindow* window, App& app) {
             const auto failed = d.cases().front();
             d.nextHz = 500;
             d.launchSpeed = 1;
-            app.statistics(statsClick(d,425.0/640,332.0/400));
+            app.statistics(statsClick(d,425.0/640,320.0/400));
             if (d.showStats || !d.follow || !d.telemetry || d.selected != failed.die ||
                 d.seed != failed.seed || d.hz != d.stats.config.hz ||
                 d.launchSpeed != d.stats.config.launchSpeed ||
@@ -484,7 +656,9 @@ bool smokeTest(GLFWwindow* window, App& app) {
         return false;
     press(GLFW_KEY_R);
     glfwGetFramebufferSize(window, &d.width, &d.height);
-    if (!d.ready || !d.width || !d.height)
+    press(GLFW_KEY_I);
+    press(GLFW_KEY_X);
+    if (!d.ready || !d.width || !d.height || d.panelOpen())
         return false;
     auto draw = [&] {
         render(app.cube, app.tray, {app.previous.data(), std::size_t(d.count)}, app.camera, d,
@@ -526,6 +700,61 @@ bool smokeTest(GLFWwindow* window, App& app) {
     if (!d.paused || app.trial.impact.impulse <= 0)
         return false;
     const int hit = app.trial.tick;
+    const int end = app.recording.end();
+    // Both tray buttons work independently of Stats, even when the playback
+    // cursor precedes the recording's maximum and a different speed is queued.
+    const auto peak = app.recording.solverPeak();
+    app.statistics(statsClick(d,125.0/640,385.0/400));
+    if (!d.inspector || d.showStats || d.inspector->tick != hit || d.inspector->trace.calls.empty() ||
+        d.inspector->config.launchSpeed != 10) return false;
+    draw();
+    press(GLFW_KEY_ESCAPE);
+    if (d.panelOpen() || !d.paused || app.trial.tick != hit || glfwWindowShouldClose(window)) return false;
+    app.statistics(statsClick(d,205.0/640,385.0/400));
+    if (!d.inspector || d.showStats || d.inspector->tick != peak.tick ||
+        d.inspector->actual != peak.iterations) return false;
+    if (!checkDiagnostics()) return false;
+    app.statistics(statsClick(d,550.0/640,50.0/400));
+    if (d.panelOpen() || !d.paused || app.trial.tick != hit || app.recording.end() != end) return false;
+    press(GLFW_KEY_P);
+    app.update(0);
+    press(GLFW_KEY_I);
+    app.update(0.1);
+    if (!d.inspector || d.inspector->tick != hit || app.trial.tick != hit) return false;
+    press(GLFW_KEY_I);
+    app.update(0.1);
+    if (d.panelOpen() || d.paused || app.trial.tick != hit) return false;
+    press(GLFW_KEY_P);
+    press(GLFW_KEY_X);
+    if (!d.inspector || d.inspector->tick != peak.tick) return false;
+    press(GLFW_KEY_B);
+    if (d.panelOpen() || d.paused || app.trial.tick || d.launchSpeed != 1) return false;
+    while (!d.paused && app.trial.tick < peak.tick) app.step();
+    if (!d.paused || app.trial.tick != peak.tick || app.recording.end() != end) return false;
+    app.seek(hit);
+    // Restore the tray layout from before the explicit follow replay.
+    d.follow = d.telemetry = false;
+    press(GLFW_KEY_M);
+    press(GLFW_KEY_T);
+    if (!d.inspector || d.inspector->trace.calls.empty() || d.inspector->tick != hit) return false;
+    press(GLFW_KEY_HOME);
+    if (d.inspector->pass) return false;
+    press(GLFW_KEY_RIGHT);
+    if (d.inspector->solve().passes.size() > 1 && d.inspector->pass != 1) return false;
+    const int nextCall = (d.inspector->call + 1) % int(d.inspector->trace.calls.size());
+    press(GLFW_KEY_DOWN);
+    if (d.inspector->call != nextCall) return false;
+    const int nextContact = (d.inspector->contact + 1) % int(d.inspector->solve().contacts.size());
+    press(GLFW_KEY_RIGHT_BRACKET);
+    if (d.inspector->contact != nextContact) return false;
+    draw();
+    press(GLFW_KEY_ESCAPE);
+    press(GLFW_KEY_R);
+    if (!d.inspector || d.inspector->tick != app.recording.solverPeak().tick ||
+        d.inspector->pass + 1 != app.recording.solverPeak().iterations) return false;
+    draw();
+    press(GLFW_KEY_M);
+    if (d.showStats || d.inspector || app.trial.tick != hit || app.recording.end() != end) return false;
     press(GLFW_KEY_LEFT);
     if (app.trial.tick != hit - 1)
         return false;
@@ -584,11 +813,11 @@ bool smokeTest(GLFWwindow* window, App& app) {
     app.statistics(statsClick(d, 500.0/640, 385.0/400));
     if (!d.showStats || d.throws != 1000)
         return false;
-    app.statistics(statsClick(d, 138.0/640, 94.0/400));
+    app.statistics(statsClick(d, 138.0/640, 82.0/400));
     if (d.throws != 100)
         return false;
     d.nextHz = 500;
-    app.statistics(statsClick(d, 500.0/640, 94.0/400));
+    app.statistics(statsClick(d, 500.0/640, 82.0/400));
     if (!app.batch)
         return false;
     app.batch->wait();
@@ -597,9 +826,18 @@ bool smokeTest(GLFWwindow* window, App& app) {
         app.trial.tick != 1 || sumAt(d, 0.53, 0.6) != d.count)
         return false;
     draw();
+    if (!inspectBatch()) return false;
     press(GLFW_KEY_ESCAPE);
-    if (d.showStats || glfwWindowShouldClose(window))
+    if (d.showStats || glfwWindowShouldClose(window)) return false;
+    press(GLFW_KEY_M);
+    press(GLFW_KEY_I);
+    app.update(0);
+    press(GLFW_KEY_B);
+    if (d.showStats || d.inspector || d.seed != d.stats.peakSeed || d.hz != 500 ||
+        app.trial.tick != 0 || glfwWindowShouldClose(window))
         return false;
+    while (!d.paused && app.trial.tick < d.stats.solverPeak.tick) app.step();
+    if (!d.paused || app.trial.solverPeak != d.stats.solverPeak) return false;
     press(GLFW_KEY_R);
     draw();
     float depth = 1;

@@ -2,7 +2,7 @@
 
 A C++23 simulator for one to eight interacting, uniform six-sided dice in a rectangular tray. The double-precision physics library has no graphics, input, timing or random-number dependencies. The interactive program uses GLFW and compatibility OpenGL.
 
-**Current state.** Both the interactive simulator and the parallel batch runner use rounded rigid bodies, continuous collision checks and a fixed timestep. The rolling contact solver addresses the earlier energy gain on a spinning corner. The separate twist model lets the corner lose energy through friction. Press the **C key** to compare the two contact settings on the same throw. [The three-die reference run](#three-die-reference-run) gives a reproducible check of the current defaults at high speed. The next milestone is the [Solver Inspector](#solver-inspector).
+**Current state.** Both the interactive simulator and the parallel batch runner use rounded rigid bodies, continuous collision checks and a fixed timestep. The rolling contact solver addresses the earlier energy gain on a spinning corner. The separate twist model lets the corner lose energy through friction. Press the **C key** to compare the two contact settings on the same throw. [The three-die reference run](#three-die-reference-run) gives a reproducible check of the current defaults at high speed. Open the [Solver Inspector](#solver-inspector) in Stats to find and replay the throw that needed the most solver iterations.
 
 ![Close-up of the default 1.5 mm edge and corner radius in the OpenGL renderer](docs/rounded.png)
 
@@ -104,6 +104,7 @@ The first command prints a face histogram, sum counts, mean time to a complete r
 | C or Compare | Switch between the configured corner patch and point contact. With a recording, start again with the same seed, launch speed and rate. Pending speed and rate stay queued. In Ready, toggle the model for the next throw or batch |
 | Drag timeline | Seek within the recorded portion and pause |
 | J / K or [ / ] | Jump to previous / next recorded impact, or the corresponding endpoint |
+| I / X in the tray | Inspect the current tick / highest single-call iteration count in the recording |
 | V or Path | Toggle center trajectories |
 | F or Follow | Track and zoom toward the selected die |
 | G or Graphs / Values | Switch between the graphs and numerical telemetry |
@@ -116,6 +117,10 @@ The first command prints a face histogram, sum counts, mean time to a complete r
 | Home | Reset the camera |
 | M or Stats | Open or hide batch statistics |
 | Enter in Stats | Start the selected number of throws |
+| I / R / T in Stats | Inspect the batch maximum, recording maximum or current tick |
+| D / W in the inspector | Switch between convergence checks and contact details / select the largest correction on this pass |
+| B in the inspector | Replay from launch and pause at the inspected tick |
+| Esc in the inspector | Return to the tray or Stats, wherever you opened it |
 | Esc | Close Stats or quit from the tray |
 
 Each die has its own color and matching result square. A dash means no result yet. **X** means a supported die has been quiet for half a second at an angle. It may still tip. The display shows a sum only when every die has a valid face. Space throws again without changing the count.
@@ -356,13 +361,39 @@ At each of 10000 and 20000 Hz, 999 of 1000 throws settled within ten seconds. Th
 
 ### Solver Inspector
 
-**Planned next.** Select an impact on the paused timeline and step through the solver iterations without advancing simulated time. The inspector should show how a contact converges and why the solver stopped.
+**Single throw.** Press **Space** to throw. The tray footer shows **I Inspect** and **X Max**. Press **X** or click the displayed maximum to inspect the most iterations used by one solver call in this recording. To inspect a particular impact, use **J** or **K** to jump to it and press **I**. A tick in free flight can have no passes. Inspection holds playback and **Esc** restores the previous running or paused state.
 
-- List each solver call within the tick separately. Show the bodies, contact points, pass count, iteration limit and termination reason.
-- For each pass, show accumulated normal and friction impulses, friction usage, target and actual relative normal speed, and sliding speed. Plot the largest impulse correction divided by mass against the stopping threshold. Show normal speed error separately.
-- Draw contact normals, impulse vectors and the friction cone at the impact pose. Keep inspection independent of playback and batch runs.
+**Stats.** Press **M** and use the **Solver Inspector** controls along the bottom.
 
-Try `--seed 309141831 --dice 8 --hz 20000 --speed 1 --radius-mm 1.5 --corner-mpa 10`. At tick 3682 (0.18410 s), a temporary trace on build `ea01661` measured one D2/D1 contact. The impact solve converged in 16 passes with a normal impulse of 1.215354 mN·s. A separate one-pass solve applied zero impulse as the dice separated. Use this as a reference when checking the display.
+- **I Batch Max** opens the highest pass count for any single solver call among finished throws, including tilted throws and timeouts. Ties use the first seed in launch order, then the earliest tick and call. The selection stays fixed while workers finish other throws.
+- **R Recording Max** opens the highest count across the whole recorded timeline, including ticks after the playback cursor. Sustained contacts count even without a marked impact.
+- **T Tick** inspects the exact playback tick. For a particular collision, pause at its marker with **J** or **K**, then press **M** and **T**. Free flight can have no solver passes.
+
+![Convergence checks on pass 480 for seed 3719865978 at tick 6801, with contact 22 selected](docs/solver-inspector.png)
+
+The inspector selects the longest call, its final pass and the contact with the largest correction on that pass. **Up / Down** switch calls, **[ / ]** switch contacts, and **Left / Right** step through passes without advancing time. Click the graph to choose a pass or press **Home / End** for the first or last pass. Changing passes keeps the same contact selected. Press **W Worst** to jump to the largest correction on the displayed pass. **Esc** returns to the screen that opened the inspector. **B Replay to Tick** plays the throw from launch and pauses at the selected tick. Replaying a batch throw replaces the tray recording and restores the batch settings.
+
+The close-up shows the selected contact at the solve pose. Gold indicates the normal toward the first body, blue the friction cone and red the accumulated impulse on that body. Arrow length uses the largest normal impulse for that contact across the call as one die edge. Impulses are in mN·s. Friction usage is the shear magnitude divided by the Coulomb limit, shown as zero when unloaded. Speeds are sampled after each full pass. Normal speed error is actual minus target, which can be positive for separating bodies.
+
+The graph shows the largest impulse correction divided by mass in mint and the selected contact's correction in blue. The logarithmic scale has a floor of 1e-11 m/s. The gold line marks the stopping threshold of 1e-9 m/s. Tray-only solves allow 64 passes and coupled solves allow 480. The stop reason applies to the whole call. The count at or above tolerance applies to the displayed pass.
+
+**D Checks** compares the selected contact with the maximum for each diagnostic. This view opens automatically when the inspected call ran out of passes. Click a row to select the contact responsible for a nonzero maximum. Ties use the first contact in solver order. **D Contact** returns to the impulse and speed details.
+
+| Check | Interpretation |
+| --- | --- |
+| Correction (m/s) | Magnitude of the normal and shear impulse changes combined, divided by die mass. Only this row controls stopping. |
+| Closing (m/s) | Positive shortfall of normal speed below its target, including any restitution target. Unloaded separation is allowed. |
+| Complementarity (J) | Normal impulse times the absolute normal speed error. This catches a loaded contact separating faster than its target. |
+| Cone excess (N s) | Amount by which shear magnitude exceeds friction coefficient times normal impulse. Tiny positive values can come from rounding. |
+| Friction error (m/s) | Magnitude of the change from one more projected shear update at the end-of-pass slip and fixed normal load, divided by mass. This check uses a copy. Sliding can satisfy the friction law even at 100% usage. |
+
+Kinetic change includes translation and spin of all dice, in joules. The two values cover the selected pass and the interval from call entry through that pass. A positive pass can undo an earlier correction. Use the cumulative value to check whether the solve has added energy. Free flight, position projection and the split rolling model are outside this calculation.
+
+Normal runs retain only a maximum and tick per throw. New CSVs store `max_iterations` and `max_iterations_tick`. Earlier exports still load and offer failure replay, but their original batch maximum is unavailable. Inspection rebuilds a selected batch seed up to its saved tick, or uses the existing recording. It seeks a scratch trial to the preceding tick and traces just one step. A different build can give a different maximum at the saved tick.
+
+Try `--seed 309141831 --dice 8 --hz 20000 --speed 1 --radius-mm 1.5 --corner-mpa 10`. On the Windows GCC Release build, tick 3682 (0.18410 s) has one D2/D1 contact. The impact solve converges in 16 passes with a normal impulse of 1.215354 mN·s. A separate one-pass solve applies zero impulse as the dice separate.
+
+For a capped solve, run `dice_sim.exe --seed 3719865978 --dice 8 --hz 10000 --speed 3.2 --radius-mm 1.5 --corner-mpa 10` and press **X** after the throw settles. On Windows GCC at tick 6801, eight of 31 contacts still meet or exceed the threshold after 480 passes. C22 (D6 against the tray) has the largest correction at 3.215e-8 m/s. C3 has the largest closing error at 6.831e-8 m/s. The solve loses 5.528e-8 J overall.
 
 ### Later milestones
 

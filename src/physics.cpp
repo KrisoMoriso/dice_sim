@@ -43,6 +43,7 @@ struct Step {
     const Cube& cube;
     const Tray& tray;
     double dt;
+    SolverObserver* observer;
     double inertia = cube.inertia();
     double manifoldDepth = std::max(skin, tray.gravity * dt * dt);
 };
@@ -167,7 +168,8 @@ struct Contact {
 
 class Solver {
     // At most eight vertices per plane or clipped box pair.
-    std::array<Contact, 8 * (maxDice * normals.size() + maxPairs)> contacts;
+    static constexpr int maxContacts = 8 * (maxDice * normals.size() + maxPairs);
+    std::array<Contact, maxContacts> contacts;
     std::array<Motion, maxDice + 1> motion;
     int count = 0;
     bool closing = false;
@@ -218,6 +220,36 @@ class Solver {
         return glm::dot(delta, delta) + push * push;
     }
 
+    void tracePass(std::span<const State> bodies, const Step& step, double correction2,
+                   bool converged, const std::array<double, maxContacts>& changes) const {
+        // The input momenta are unchanged until the solve ends. Difference
+        // squared speeds per body so unaffected dice contribute exactly zero.
+        double kineticChange = 0;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            const Vec v0 = bodies[i].momentum / step.cube.mass;
+            const Vec w0 = bodies[i].angularMomentum / step.inertia;
+            const auto& [v, w] = motion[i];
+            kineticChange += 0.5 * (step.cube.mass * glm::dot(v-v0, v+v0)
+                                   + step.inertia * glm::dot(w-w0, w+w0));
+        }
+        step.observer->beginPass(std::sqrt(correction2), converged, kineticChange);
+        for (int i = 0; i < count; ++i) {
+            const auto& c = contacts[i];
+            const Vec u = relative(c);
+            const double vn = glm::dot(u, c.normal);
+            const Vec slip = u - vn * c.normal;
+            const double error = vn - c.target;
+            // Test the friction law with all velocities and loads frozen at
+            // the end of the sweep. Sliding at the limit can be valid.
+            Contact probe = c;
+            const Vec residual = probe.updateShear(slip, tray.friction);
+            step.observer->sample({c.load, c.shear, vn, glm::length(slip),
+                std::sqrt(changes[i] * invMass * invMass), std::max(0.0, -error),
+                std::abs(c.load * error), std::max(0.0, glm::length(c.shear) - tray.friction * c.load),
+                glm::length(residual) * invMass});
+        }
+    }
+
 public:
     Solver(std::span<State> bodies, const Step& step)
         : tray(step.tray), invMass(1 / step.cube.mass), invInertia(1 / step.inertia) {
@@ -243,16 +275,36 @@ public:
     void solve(std::span<State> bodies, const Step& step, bool initial, bool coupled, StepReport& report) {
         if (!count || (initial && !closing))
             return;
-        for (int pass = 0; pass < (coupled ? 480 : 64); ++pass) {
+        const int limit = coupled ? coupledIterationLimit : trayIterationLimit;
+        auto* observer = step.observer;
+        if (observer) {
+            observer->beginSolve(bodies, count, limit);
+            for (int i = 0; i < count; ++i) {
+                const auto& c = contacts[i];
+                observer->contact({c.a, c.b == maxDice ? -1 : c.b,
+                                   bodies[c.a].pose.center + c.armA, c.normal, c.target});
+            }
+        }
+        std::array<double, maxContacts> changes;
+        int passes = 0;
+        while (passes < limit) {
+            ++passes;
             double largest = 0;
             for (int i = 0; i < count; ++i) {
                 auto& c = contacts[i];
                 const bool floor = c.b == maxDice && c.normal.y == 1;
-                largest = std::max(largest, floor ? solveFloor(c) : solveContact(c));
+                const double change = floor ? solveFloor(c) : solveContact(c);
+                largest = std::max(largest, change);
+                if (observer) changes[i] = change;
             }
-            if (largest * invMass * invMass < 1e-18)
+            const double correction2 = largest * invMass * invMass;
+            const bool converged = correction2 < solverTolerance * solverTolerance;
+            if (observer)
+                tracePass(bodies, step, correction2, converged, changes);
+            if (converged)
                 break;
         }
+        report.maxIterations = std::max(report.maxIterations, passes);
         for (int i = 0; i < count; ++i) {
             const auto& c = contacts[i];
             if (c.load > 0) {
@@ -616,13 +668,14 @@ bool clearToRoll(std::size_t i, const Step& step, double dt,
 
 } // namespace
 
-StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, double dt) {
+StepReport advance(std::span<State> bodies, const Cube& cube, const Tray& tray, double dt,
+                   SolverObserver* observer) {
     if (bodies.size() > maxDice)
         throw std::invalid_argument("Too many dice");
     if (!(cube.radius >= 0 && cube.coreHalf() > 0))
         throw std::invalid_argument("Invalid die radius");
     StepReport report;
-    const Step step{cube, tray, dt};
+    const Step step{cube, tray, dt, observer};
     TrayGaps planes;
     for (std::size_t i = 0; i < bodies.size(); ++i)
         planes[i] = gaps(bodies[i].pose, cube, tray);
