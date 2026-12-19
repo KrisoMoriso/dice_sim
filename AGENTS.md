@@ -1,6 +1,6 @@
 # Project handoff
 
-Start with [the README](README.md), especially [Structure](README.md#structure), [Validation](README.md#validation) and [Limits and next steps](README.md#limits-and-next-steps). It contains the current model, commands, regression seeds and remaining work. Check the actual branch and files before relying on historical results.
+Start with [the README](README.md), especially [Structure](README.md#structure), [Validation](README.md#validation) and [Limitations](README.md#limitations). It contains the current model, commands and regression seeds. Check the actual branch and files before relying on historical results.
 
 ## Solver Inspector
 
@@ -10,7 +10,7 @@ Keep tracing opt-in and avoid storing iteration histories during normal playback
 
 ## Git workflow
 
-- Follow [Working together](README.md#working-together). When access is blocked, ask the owner promptly for the specific local step.
+- When access is blocked, ask the owner promptly for the specific local step.
 - Keep `main` as the tested baseline. Start each change from current `main` on a separate `feature/`, `fix/`, or `perf/` branch. Reuse an existing task branch when continuing that work.
 - Check the branch and working tree before editing. Preserve unrelated work and stage only the intended changes.
 - Run the relevant tests before committing. For physics changes, include convergence and seeded replay checks. Merge into `main` only after verification and user approval.

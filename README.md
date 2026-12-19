@@ -133,14 +133,6 @@ Each die has its own color and matching result square. A dash means no result ye
 
 The top strip shows the configured rate, status, settled face, rendered frames per second, actual updates per wall-clock second and mean microseconds per physics step. The last three readings refresh every half second. Timing covers the physics step, impact reporting and result observers, including clock overhead. Recording, manual seeks and rendering are excluded. Ready and paused states perform no automatic steps. At 10000 Hz, real-time playback allows 100 microseconds per update including overhead. Slow motion requests 1000 updates per real second at that setting. Paused frames continue to render.
 
-## Working together
-
-The project owner can run commands in CLion's PowerShell terminal and handle steps that require local access. If permissions or tooling block a routine step, **ask the owner for help promptly**. Explain what failed, give the shortest safe command or action, say where to run it and describe what success looks like. Avoid elaborate workarounds. Continue independent work and verify the result once the owner has completed the step.
-
-Keep `main` as the tested baseline. Check `git status` before editing, then create or reuse a separate `feature/`, `fix/` or `perf/` branch for the task. Preserve unrelated work, run the relevant tests and merge into `main` only with the owner's approval.
-
-The owner normally runs `git push` manually. Keep routine CSV exports local. The tracked experiments are historical references. See [AGENTS.md](AGENTS.md) for the development workflow and verification commands.
-
 ## Structure
 
 | File | Responsibility |
@@ -351,7 +343,7 @@ The table below is the original sharp-cube baseline measured on the Windows Rele
 
 At each of 10000 and 20000 Hz, 999 of 1000 throws settled within ten seconds. The same wall-braced throw needed longer at both rates and settled on face 2 within the 30-second interactive limit. All 4000 lower-rate trials settled within ten seconds. Smaller steps reduced the tipping error in this test, but very slow motion at a wall remains sensitive to numerical contact drift. Individual outcomes are sensitive to timestep and floating-point details. These checks do not establish statistical fairness or real-world calibration.
 
-## Limits and next steps
+## Limitations
 
 - The collision planes extend indefinitely upward. The visible 12 mm rim marks their base. A high throw can rebound above it. The shadow is a rendering approximation.
 - A common radius, rigid geometry, a shared friction coefficient for sticking and sliding, and the low-speed restitution cutoff approximate real contacts. The patch estimates torsion only during isolated sticking on a rounded floor corner. Impacts, sliding, walls, edges and die-to-die contacts still use point impulses. There is no elastic deformation of the geometry, rolling hysteresis or air resistance.
@@ -359,7 +351,7 @@ At each of 10000 and 20000 Hz, 999 of 1000 throws settled within ten seconds. Th
 - Geometric projection can perturb potential energy, and finite iterations or contact order can affect simultaneous impacts. Use 2000 Hz or higher for normal throws.
 - The current limit is eight identical cubes sharing one material model. Pair checks scale quadratically. Tall stacks and dense contact networks can reach the iteration limit, especially in Debug.
 
-### Solver Inspector
+## Solver Inspector
 
 **Single throw.** Press **Space** to throw. The tray footer shows **I Inspect** and **X Max**. Press **X** or click the displayed maximum to inspect the most iterations used by one solver call in this recording. To inspect a particular impact, use **J** or **K** to jump to it and press **I**. A tick in free flight can have no passes. Inspection holds playback and **Esc** restores the previous running or paused state.
 
@@ -394,8 +386,3 @@ Normal runs retain only a maximum and tick per throw. New CSVs store `max_iterat
 Try `--seed 309141831 --dice 8 --hz 20000 --speed 1 --radius-mm 1.5 --corner-mpa 10`. On the Windows GCC Release build, tick 3682 (0.18410 s) has one D2/D1 contact. The impact solve converges in 16 passes with a normal impulse of 1.215354 mN·s. A separate one-pass solve applies zero impulse as the dice separate.
 
 For a capped solve, run `dice_sim.exe --seed 3719865978 --dice 8 --hz 10000 --speed 3.2 --radius-mm 1.5 --corner-mpa 10` and press **X** after the throw settles. On Windows GCC at tick 6801, eight of 31 contacts still meet or exceed the threshold after 480 passes. C22 (D6 against the tray) has the largest correction at 3.215e-8 m/s. C3 has the largest closing error at 6.831e-8 m/s. The solve loses 5.528e-8 J overall.
-
-### Later milestones
-
-- **Material calibration** follows the inspector. Measure edge radius, bounce heights, slide distances and spin decay on a real die and tray. Use these measurements to fit the contact parameters and assess whether rolling resistance is needed.
-- After that, introduce a full body-frame inertia tensor. For version-independent archives, serialize the exact initial states and model parameters together with build metadata and the solver version.
